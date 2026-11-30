@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,7 +16,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -108,6 +112,8 @@ type upstream struct {
 	digest      string
 	size        int64
 	meta        *chart.Metadata
+	// data is the upstream tarball, kept to compare a rewritten chart with.
+	data []byte
 	// staleIndexDigest is set when index.yaml lists a digest the tarball does not have.
 	staleIndexDigest bool
 }
@@ -217,7 +223,7 @@ func (k *checker) upstreamCheck(j job, freshIndex bool) (*upstream, string, stri
 		return up, classUpstream, "tarball: " + err.Error()
 	}
 	sum := sha256.Sum256(data)
-	up.digest, up.size = "sha256:"+hex.EncodeToString(sum[:]), int64(len(data))
+	up.digest, up.size, up.data = "sha256:"+hex.EncodeToString(sum[:]), int64(len(data)), data
 	if want := strings.TrimPrefix(strings.ToLower(cv.Digest), "sha256:"); want != "" && want != hex.EncodeToString(sum[:]) {
 		up.staleIndexDigest = true
 	}
@@ -268,7 +274,8 @@ func (k *checker) viaProxy(r *Result, up *upstream) (*Evidence, error) {
 	r.LayerDigest = layer.Digest.String()
 	if rewritesImages(m.Annotations) {
 		// A chart with rewritten images differs from the upstream tarball by
-		// design; the served bytes are then checked against the manifest only.
+		// design; the served bytes are checked against the manifest here and
+		// file by file against the upstream after the helm pull.
 		served := *up
 		served.digest, served.size = layer.Digest.String(), layer.Size
 		up = &served
@@ -405,11 +412,24 @@ func (k *checker) helmChecks(r *Result, up *upstream, annotations map[string]str
 		ev.Detail = fmt.Sprintf("pulled %s %s, upstream %s", filepath.Base(files[0]), d, up.digest)
 		return ev, fmt.Errorf("helm pull: %s", ev.Detail)
 	}
+	rewritten := rewritesImages(annotations)
+	if rewritten {
+		if err := sameUnrewrittenFiles(up.data, data); err != nil {
+			ev.Detail = err.Error()
+			return ev, fmt.Errorf("helm pull: rewritten chart differs from the upstream: %w", err)
+		}
+	}
 	if k.render {
 		// A render failure says something about the chart, not the proxy,
-		// so it is recorded and does not fail the check.
+		// so it is recorded and does not fail the check, unless only the
+		// rewritten chart fails to render.
 		if out, err := k.helmTemplate(files[0]); err != nil {
 			r.Images = &ChartImages{RenderError: err.Error(), RewriteInfo: hasRewriteInfo(annotations)}
+			if rewritten {
+				if uerr := k.renderUpstream(dest, up.data); uerr == nil {
+					return &Evidence{Step: "helm-template", Detail: err.Error()}, fmt.Errorf("the rewritten chart does not render, the upstream does: %w", err)
+				}
+			}
 		} else {
 			r.Images = chartImages(out, annotations, k.targets)
 		}
@@ -616,4 +636,79 @@ func oneLine(s string, n int) string {
 		s = s[:n] + "..."
 	}
 	return s
+}
+
+// renderUpstream renders the upstream tarball, to tell a render failure of
+// the chart from one the rewrite caused.
+func (k *checker) renderUpstream(dir string, tgz []byte) error {
+	f := filepath.Join(dir, "upstream.tgz")
+	if err := os.WriteFile(f, tgz, 0o600); err != nil {
+		return err
+	}
+	_, err := k.helmTemplate(f)
+	return err
+}
+
+// rewritableFiles are the only archive entries image rewriting changes.
+var rewritableFiles = map[string]bool{"Chart.yaml": true, "values.yaml": true}
+
+// sameUnrewrittenFiles reports how a rewritten chart differs from the
+// upstream beyond what image rewriting may change: another file list, or a
+// changed file other than Chart.yaml and values.yaml.
+func sameUnrewrittenFiles(upstream, served []byte) error {
+	up, err := archiveEntries(upstream)
+	if err != nil {
+		return fmt.Errorf("upstream archive: %w", err)
+	}
+	got, err := archiveEntries(served)
+	if err != nil {
+		return fmt.Errorf("served archive: %w", err)
+	}
+	var diffs []string
+	for name, b := range up {
+		g, ok := got[name]
+		switch {
+		case !ok:
+			diffs = append(diffs, "missing "+name)
+		case !rewritableFiles[path.Base(name)] && !bytes.Equal(b, g):
+			diffs = append(diffs, "changed "+name)
+		}
+	}
+	for name := range got {
+		if _, ok := up[name]; !ok {
+			diffs = append(diffs, "added "+name)
+		}
+	}
+	if len(diffs) > 0 {
+		sort.Strings(diffs)
+		return errors.New(strings.Join(diffs, ", "))
+	}
+	return nil
+}
+
+// archiveEntries reads the regular files of a gzipped tar.
+func archiveEntries(tgz []byte) (map[string][]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(tgz))
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(zr)
+	out := map[string][]byte{}
+	for {
+		hd, err := tr.Next()
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if hd.Typeflag != tar.TypeReg {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(tr, maxBody+1))
+		if err != nil {
+			return nil, err
+		}
+		out[path.Clean(hd.Name)] = b
+	}
 }
