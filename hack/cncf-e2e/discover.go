@@ -31,9 +31,11 @@ type Discovery struct {
 	Set       string    `json:"set,omitempty"`
 	FetchedAt time.Time `json:"fetched_at"`
 	Query     string    `json:"query"`
-	Total     int       `json:"total"`
-	Packages  []Package `json:"packages"`
-	Warning   string    `json:"warning,omitempty"`
+	// Source is the Artifact Hub base URL the discovery was made against.
+	Source   string    `json:"source,omitempty"`
+	Total    int       `json:"total"`
+	Packages []Package `json:"packages"`
+	Warning  string    `json:"warning,omitempty"`
 	// Projects, Unmatched and NoPackages describe the graduated set's mapping
 	// from CNCF landscape projects to Artifact Hub repositories.
 	Projects   []ProjectMatch `json:"projects,omitempty"`
@@ -42,7 +44,7 @@ type Discovery struct {
 }
 
 func loadOrDiscover(path string, refresh bool, c *http.Client, base string, deprecated bool) (*Discovery, bool, error) {
-	d, cached, err := loadOrRun(path, refresh, discoveryQuery(deprecated), func() (*Discovery, error) { return discover(c, base, deprecated) })
+	d, cached, err := loadOrRun(path, refresh, base, discoveryQuery(deprecated), func() (*Discovery, error) { return discover(c, base, deprecated) })
 	if d != nil {
 		d.Set = setCNCF
 	}

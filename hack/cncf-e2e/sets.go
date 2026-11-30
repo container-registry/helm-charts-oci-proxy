@@ -53,8 +53,9 @@ func discoveryPath(out, cncfFile, set string) string {
 	return filepath.Join(out, "discovery-"+set+".json")
 }
 
-// loadCached returns the cached discovery when it was made with query.
-func loadCached(path, query string) (*Discovery, error) {
+// loadCached returns the cached discovery when it was made with query
+// against source.
+func loadCached(path, source, query string) (*Discovery, error) {
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -66,8 +67,8 @@ func loadCached(path, query string) (*Discovery, error) {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if d.Query != query {
-		log.Printf("%s holds query %q, want %q; querying again", path, d.Query, query)
+	if d.Query != query || d.Source != source {
+		log.Printf("%s holds query %q from %q, want %q from %q; querying again", path, d.Query, d.Source, query, source)
 		return nil, nil
 	}
 	return &d, nil
@@ -86,9 +87,11 @@ func saveDiscovery(path string, d *Discovery) error {
 	return os.WriteFile(path, raw, 0o644)
 }
 
-func loadOrRun(path string, refresh bool, query string, run func() (*Discovery, error)) (*Discovery, bool, error) {
+// loadOrRun returns the discovery cached at path for source and query, or
+// runs it; source is the Artifact Hub base URL.
+func loadOrRun(path string, refresh bool, source, query string, run func() (*Discovery, error)) (*Discovery, bool, error) {
 	if !refresh {
-		d, err := loadCached(path, query)
+		d, err := loadCached(path, source, query)
 		if err != nil || d != nil {
 			return d, d != nil, err
 		}
@@ -97,6 +100,7 @@ func loadOrRun(path string, refresh bool, query string, run func() (*Discovery, 
 	if err != nil {
 		return nil, false, err
 	}
+	d.Source = source
 	return d, false, saveDiscovery(path, d)
 }
 
@@ -287,10 +291,10 @@ var genericDomains = map[string]bool{"github.com": true, "github.io": true, "git
 // matchRule names the rule that attributes an Artifact Hub repository to a
 // project, or returns "" when none does:
 //   - github-pages: the repository is served from <owner>.github.io
-//   - organization: the Artifact Hub organization equals a GitHub owner
 //   - homepage-domain: the repository host is in the project's homepage domain
 //   - oci-owner: an OCI repository on ghcr.io, Docker Hub or quay.io whose
 //     namespace is a GitHub owner
+//   - organization: the Artifact Hub organization equals a GitHub owner
 func matchRule(p landscapeProject, r ahRepo) string {
 	ru, err := url.Parse(strings.ToLower(strings.TrimSpace(r.URL)))
 	if err != nil || ru.Host == "" {
@@ -302,11 +306,6 @@ func matchRule(p landscapeProject, r ahRepo) string {
 			return "github-pages"
 		}
 	}
-	for _, o := range owners {
-		if r.OrganizationName != "" && !hostingOrgs[r.OrganizationName] && normName(r.OrganizationName) == normName(o) {
-			return "organization"
-		}
-	}
 	if d := baseDomain(p.HomepageURL); d != "" && !genericDomains[d] && (ru.Host == d || strings.HasSuffix(ru.Host, "."+d)) {
 		return "homepage-domain"
 	}
@@ -314,6 +313,13 @@ func matchRule(p landscapeProject, r ahRepo) string {
 		first, _, _ := strings.Cut(strings.TrimPrefix(ru.Path, "/"), "/")
 		if slices.Contains(owners, first) {
 			return "oci-owner"
+		}
+	}
+	// Last: only this rule needs a verified publisher, so a repository that
+	// also matches by URL must not end up unverified.
+	for _, o := range owners {
+		if r.OrganizationName != "" && !hostingOrgs[r.OrganizationName] && normName(r.OrganizationName) == normName(o) {
+			return "organization"
 		}
 	}
 	return ""
@@ -329,14 +335,19 @@ var ociNamespaceHosts = map[string]bool{"ghcr.io": true, "docker.io": true, "reg
 
 func trusted(r ahRepo) bool { return r.VerifiedPublisher || r.Official }
 
-// sameURL folds scheme, case and a trailing slash, which repositories that
-// re-list another one's charts vary.
+// sameURL folds the scheme, the case of the host and a trailing slash, which
+// repositories that re-list another one's charts vary. The path keeps its
+// case: it is case-sensitive, and folding it could drop a distinct repository.
 func sameURL(u string) string {
-	u = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u), "/"))
+	u = strings.TrimSuffix(strings.TrimSpace(u), "/")
 	if _, rest, ok := strings.Cut(u, "://"); ok {
-		return rest
+		u = rest
 	}
-	return u
+	host, path, _ := strings.Cut(u, "/")
+	if path == "" {
+		return strings.ToLower(host)
+	}
+	return strings.ToLower(host) + "/" + path
 }
 
 func githubOwners(p landscapeProject) []string {
@@ -437,9 +448,16 @@ func discoverGraduated(c *http.Client, base, landscape string, deprecated bool) 
 			rm := &d.Projects[i].Repositories[j]
 			n, done := byRepo[rm.Name]
 			if !done {
-				pkgs, _, err := searchAll(c, base, q+"&repo="+url.QueryEscape(rm.Name), 0)
+				pkgs, total, err := searchAll(c, base, q+"&repo="+url.QueryEscape(rm.Name), 0)
 				if err != nil {
 					return nil, err
+				}
+				// Packages added or removed while paging shift the offsets;
+				// a warning keeps the incomplete list out of the cache.
+				if len(pkgs) < total {
+					w := fmt.Sprintf("repository %s: artifact hub reported %d packages, pagination returned %d distinct", rm.Name, total, len(pkgs))
+					log.Printf("warning: %s", w)
+					d.Warning = strings.TrimPrefix(d.Warning+"; "+w, "; ")
 				}
 				n = len(pkgs)
 				byRepo[rm.Name] = n

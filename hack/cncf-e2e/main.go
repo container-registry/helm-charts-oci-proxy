@@ -110,11 +110,11 @@ func main() {
 		case setCNCF:
 			d, cached, err = loadOrDiscover(path, *refresh, client, base, *deprecated)
 		case setPopular:
-			d, cached, err = loadOrRun(path, *refresh, popularQuery(*deprecated, *top), func() (*Discovery, error) {
+			d, cached, err = loadOrRun(path, *refresh, base, popularQuery(*deprecated, *top), func() (*Discovery, error) {
 				return discoverPopular(client, base, *deprecated, *top)
 			})
 		case setGraduated:
-			d, cached, err = loadOrRun(path, *refresh, graduatedQuery(*landscape, *deprecated), func() (*Discovery, error) {
+			d, cached, err = loadOrRun(path, *refresh, base, graduatedQuery(*landscape, *deprecated), func() (*Discovery, error) {
 				return discoverGraduated(client, base, *landscape, *deprecated)
 			})
 		}

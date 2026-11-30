@@ -137,6 +137,8 @@ func TestMatchRule(t *testing.T) {
 	}{
 		{ahRepo{URL: "https://kedacore.github.io/charts"}, "github-pages"},
 		{ahRepo{URL: "https://example.com/c", OrganizationName: "KedaCore"}, "organization"},
+		// Matching by URL too, it needs no verified publisher.
+		{ahRepo{URL: "https://charts.keda.sh/x", OrganizationName: "KedaCore"}, "homepage-domain"},
 		{ahRepo{URL: "https://charts.keda.sh"}, "homepage-domain"},
 		{ahRepo{URL: "oci://ghcr.io/kedacore/charts/keda"}, "oci-owner"},
 		{ahRepo{URL: "https://notkeda.sh/charts"}, ""},
@@ -165,6 +167,7 @@ func TestDiscoverGraduated(t *testing.T) {
 	ahPageDelay = 0
 	landscape := fixture(t, "landscape-projects.json")
 	repos := fixture(t, "ah-repositories.json")
+	var drift atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/landscape.json":
@@ -181,7 +184,7 @@ func TestDiscoverGraduated(t *testing.T) {
 				p.Repository.URL = "https://" + repo + ".example.com"
 				pkgs = append(pkgs, p)
 			}
-			w.Header().Set("Pagination-Total-Count", fmt.Sprint(n))
+			w.Header().Set("Pagination-Total-Count", fmt.Sprint(n+int(drift.Load())))
 			_ = json.NewEncoder(w).Encode(map[string]any{"packages": pkgs})
 		default:
 			http.NotFound(w, r)
@@ -198,6 +201,20 @@ func TestDiscoverGraduated(t *testing.T) {
 	}
 	if !reflect.DeepEqual(d.Unmatched, []string{"The Update Framework (TUF)"}) || !reflect.DeepEqual(d.NoPackages, []string{"Istio"}) {
 		t.Errorf("unmatched %v, no packages %v", d.Unmatched, d.NoPackages)
+	}
+	if d.Warning != "" {
+		t.Errorf("warning %q without drift", d.Warning)
+	}
+
+	// Pagination that returns fewer packages than reported must not be
+	// cached as complete.
+	drift.Store(1)
+	d, err = discoverGraduated(srv.Client(), srv.URL, srv.URL+"/landscape.json", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(d.Warning, "prometheus-community") {
+		t.Errorf("warning %q, want the drifted repository named", d.Warning)
 	}
 }
 
@@ -224,5 +241,14 @@ func TestMergeSets(t *testing.T) {
 	pkgs, sets := mergeSets([]*Discovery{a, b})
 	if len(pkgs) != 3 || !reflect.DeepEqual(sets["2"], []string{setPopular, setGraduated}) || !reflect.DeepEqual(sets["3"], []string{setGraduated}) {
 		t.Errorf("%d packages, sets %v", len(pkgs), sets)
+	}
+}
+
+func TestSameURL_KeepsPathCase(t *testing.T) {
+	if sameURL("HTTPS://Charts.Example.com/Foo/") != sameURL("http://charts.example.com/Foo") {
+		t.Error("scheme, host case and trailing slash must fold")
+	}
+	if sameURL("https://charts.example.com/Foo") == sameURL("https://charts.example.com/foo") {
+		t.Error("paths differing in case are distinct repositories")
 	}
 }
