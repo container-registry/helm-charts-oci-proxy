@@ -199,8 +199,18 @@ func TestSourceInvalidateDuringFetch(t *testing.T) {
 	<-entered
 	f.addProxy("quay-proxy", 2, 1, "https://quay.io")
 	s.Invalidate()
+	// A call after Invalidate must not join the read still in flight.
+	joined := make(chan bool)
+	go func() {
+		_, ok := s.Mapping(t.Context()).Lookup("quay.io")
+		joined <- ok
+	}()
+	time.Sleep(50 * time.Millisecond)
 	close(release)
 	<-done
+	if !<-joined {
+		t.Error("a call made after Invalidate returned the read that started before it")
+	}
 	if _, ok := s.Mapping(t.Context()).Lookup("quay.io"); !ok {
 		t.Error("the read that started before Invalidate was cached for the TTL")
 	}

@@ -43,38 +43,55 @@ func NewSource(c *Client, ttl time.Duration, log Logger) *Source {
 	return &Source{c: c, ttl: ttl, log: log}
 }
 
+// flight is the result of one read and the generation it started in.
+type flight struct {
+	m   *images.Mapping
+	gen uint64
+}
+
 func (s *Source) Mapping(ctx context.Context) *images.Mapping {
-	if cur, ok := s.fresh(); ok {
-		return cur
-	}
-	v, _, _ := s.sf.Do("mapping", func() (any, error) {
-		// A caller that missed just before an earlier flight finished.
+	for {
 		if cur, ok := s.fresh(); ok {
-			return cur, nil
+			return cur
 		}
 		s.mu.Lock()
-		gen := s.gen
+		want := s.gen
 		s.mu.Unlock()
-		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
-		defer cancel()
-		m, err := s.c.ProxyCaches(fctx)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.gen == gen {
-			s.fetched = time.Now()
+		v, _, _ := s.sf.Do("mapping", func() (any, error) { return s.read(ctx), nil })
+		// A read that started before an Invalidate this call saw is older
+		// than what the caller needs; the next flight starts after it.
+		if f := v.(flight); f.gen >= want {
+			return f.m
 		}
-		if err != nil {
-			mappingErrors.Add(1)
-			s.log.Printf("warning: cannot read the image mapping from Harbor %s, using the last one read: %v", s.c.Host(), err)
-			s.current = s.lastGood
-		} else {
-			s.current = images.NewMapping(m)
-			s.lastGood = s.current
-		}
-		return s.current, nil
-	})
-	snap, _ := v.(*images.Mapping)
-	return snap
+	}
+}
+
+// read fetches the mapping from Harbor, or returns a fresh one a flight that
+// just finished stored.
+func (s *Source) read(ctx context.Context) flight {
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	if cur, ok := s.fresh(); ok {
+		return flight{cur, gen}
+	}
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+	defer cancel()
+	m, err := s.c.ProxyCaches(fctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen == gen {
+		s.fetched = time.Now()
+	}
+	if err != nil {
+		mappingErrors.Add(1)
+		s.log.Printf("warning: cannot read the image mapping from Harbor %s, using the last one read: %v", s.c.Host(), err)
+		s.current = s.lastGood
+	} else {
+		s.current = images.NewMapping(m)
+		s.lastGood = s.current
+	}
+	return flight{s.current, gen}
 }
 
 func (s *Source) fresh() (*images.Mapping, bool) {
