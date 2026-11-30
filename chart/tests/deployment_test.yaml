@@ -212,22 +212,39 @@ tests:
           valueFrom:
             secretKeyRef: {name: chartproxy-harbor, key: password}
     asserts:
+      # The 8 default app.env_vars plus the 2 set here, sorted by name, then
+      # extraEnv in its own order.
+      - lengthEqual:
+          path: spec.template.spec.containers[0].env
+          count: 12
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: REWRITE_IMAGES
             value: "true"
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
+      - equal:
+          path: spec.template.spec.containers[0].env[10]
+          value:
+            name: HARBOR_USERNAME
+            valueFrom:
+              secretKeyRef: {name: chartproxy-harbor, key: username}
+      - equal:
+          path: spec.template.spec.containers[0].env[11]
+          value:
             name: HARBOR_PASSWORD
             valueFrom:
               secretKeyRef: {name: chartproxy-harbor, key: password}
 
-  - it: should render no extra entries by default
+  - it: should render only app.env_vars by default
     asserts:
-      - notContains:
+      - equal:
           path: spec.template.spec.containers[0].env
-          content:
-            name: HARBOR_PASSWORD
-          any: true
+          value:
+            - {name: DEBUG, value: "false"}
+            - {name: INDEX_CACHE_TTL, value: "14400"}
+            - {name: INDEX_ERROR_CACHE_TTL, value: "30"}
+            - {name: MANIFEST_CACHE_TTL, value: "60"}
+            - {name: PROXY_HOST, value: ""}
+            - {name: REWRITE_DEPENDENCIES, value: "false"}
+            - {name: SHUTDOWN_TIMEOUT, value: "25"}
+            - {name: USE_TLS, value: "false"}
