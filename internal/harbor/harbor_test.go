@@ -26,6 +26,8 @@ type fakeAPI struct {
 	down       atomic.Bool
 	gets       atomic.Int32
 	posts      []string
+	// onGet, when set, runs before a list request is answered.
+	onGet func(path string)
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +38,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if u, p, ok := r.BasicAuth(); !ok || u != "robot$x" || p != "secret" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
+	}
+	if r.Method == http.MethodGet && f.onGet != nil {
+		f.onGet(r.URL.Path)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -131,7 +136,14 @@ func TestProxyCachesAcrossPagesWithFolding(t *testing.T) {
 func TestSourceTTLAndLastGood(t *testing.T) {
 	f, c := newFake(t)
 	f.addProxy("quay-proxy", 2, 1, "https://quay.io")
-	s := NewSource(c, 50*time.Millisecond, log.New(io.Discard, "", 0))
+	s := NewSource(c, time.Hour, log.New(io.Discard, "", 0))
+	// Moving the fetch time back expires the TTL without sleeping, so a slow
+	// runner cannot expire it early.
+	expire := func() {
+		s.mu.Lock()
+		s.fetched = s.fetched.Add(-2 * time.Hour)
+		s.mu.Unlock()
+	}
 	lookup := func() (string, bool) {
 		return s.Mapping(t.Context()).Lookup("quay.io")
 	}
@@ -145,7 +157,7 @@ func TestSourceTTLAndLastGood(t *testing.T) {
 	}
 	f.down.Store(true)
 	before := mappingErrors.Value()
-	time.Sleep(60 * time.Millisecond)
+	expire()
 	if p, ok := lookup(); !ok || !strings.HasSuffix(p, "/quay-proxy") {
 		t.Errorf("Harbor down: want the last good mapping, got %s %v", p, ok)
 	}
@@ -160,9 +172,37 @@ func TestSourceTTLAndLastGood(t *testing.T) {
 	f.mu.Lock()
 	f.projects = nil
 	f.mu.Unlock()
-	time.Sleep(60 * time.Millisecond)
+	expire()
 	if _, ok := lookup(); ok {
 		t.Error("deleted project still mapped after the TTL")
+	}
+}
+
+// An Invalidate while a read is in flight, such as after the provisioner
+// created a project, must not be overwritten by that read's older result.
+func TestSourceInvalidateDuringFetch(t *testing.T) {
+	f, c := newFake(t)
+	s := NewSource(c, time.Hour, log.New(io.Discard, "", 0))
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	// The projects were read before the project below exists.
+	f.onGet = func(path string) {
+		if path == "/api/v2.0/registries" {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); s.Mapping(t.Context()) }()
+	<-entered
+	f.addProxy("quay-proxy", 2, 1, "https://quay.io")
+	s.Invalidate()
+	close(release)
+	<-done
+	if _, ok := s.Mapping(t.Context()).Lookup("quay.io"); !ok {
+		t.Error("the read that started before Invalidate was cached for the TTL")
 	}
 }
 
@@ -266,9 +306,14 @@ func TestParseURL(t *testing.T) {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"harbor.example.com", "ftp://h.example.com", "https://h.example.com/path", "https://u:p@h.example.com", "https://h.example.com?x=1"} {
+	for _, bad := range []string{"harbor.example.com", "ftp://h.example.com", "https://h.example.com/path", "https://u:p@h.example.com", "https://h.example.com?x=1", "https://h.example.com:"} {
 		if _, err := ParseURL(bad); err == nil {
 			t.Errorf("%s accepted", bad)
+		}
+	}
+	for _, secret := range []string{"https://robot:s3cret@h.example.com", "https://robot:s3cret@h.example.com/path?token=s3cret", "h%zz://robot:s3cret@h"} {
+		if _, err := ParseURL(secret); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("error for %s leaks the secret: %v", secret, err)
 		}
 	}
 }

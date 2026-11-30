@@ -34,6 +34,9 @@ type Source struct {
 	current  *images.Mapping
 	lastGood *images.Mapping
 	fetched  time.Time
+	// gen counts Invalidate calls, so a read that was in flight during one
+	// is not cached as fresh.
+	gen uint64
 }
 
 func NewSource(c *Client, ttl time.Duration, log Logger) *Source {
@@ -49,12 +52,17 @@ func (s *Source) Mapping(ctx context.Context) *images.Mapping {
 		if cur, ok := s.fresh(); ok {
 			return cur, nil
 		}
+		s.mu.Lock()
+		gen := s.gen
+		s.mu.Unlock()
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
 		defer cancel()
 		m, err := s.c.ProxyCaches(fctx)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.fetched = time.Now()
+		if s.gen == gen {
+			s.fetched = time.Now()
+		}
 		if err != nil {
 			mappingErrors.Add(1)
 			s.log.Printf("warning: cannot read the image mapping from Harbor %s, using the last one read: %v", s.c.Host(), err)
@@ -78,6 +86,7 @@ func (s *Source) fresh() (*images.Mapping, bool) {
 // Invalidate makes the next Mapping call read Harbor again.
 func (s *Source) Invalidate() {
 	s.mu.Lock()
+	s.gen++
 	s.fetched = time.Time{}
 	s.mu.Unlock()
 }

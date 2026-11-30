@@ -49,13 +49,29 @@ func NewClient(rawURL, user, pass string) (*Client, error) {
 // ParseURL checks HARBOR_URL: http or https, a host, and no path, query or
 // credentials.
 func ParseURL(rawURL string) (*url.URL, error) {
+	const want = "HARBOR_URL must be http(s)://host[:port] without credentials, path or query, such as https://harbor.example.com"
 	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
+	if err != nil {
+		// url.Parse's error quotes the whole input, credentials included.
+		return nil, errors.New(want + "; the value is not a URL")
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
 		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || !images.ValidHost(u.Host) {
-		return nil, fmt.Errorf("HARBOR_URL must be http(s)://host[:port] such as https://harbor.example.com, got %q", rawURL)
+		return nil, fmt.Errorf("%s, got %q", want, redacted(u))
 	}
 	u.Path = ""
 	return u, nil
+}
+
+// redacted is u for an error message, with the password and the query,
+// which can carry a token, masked.
+func redacted(u *url.URL) string {
+	c := *u
+	if c.RawQuery != "" {
+		c.RawQuery = "xxxxx"
+	}
+	c.Fragment, c.RawFragment = "", ""
+	return c.Redacted()
 }
 
 // Host is the registry host of the Harbor instance, which every target starts
