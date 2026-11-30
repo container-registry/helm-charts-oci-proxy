@@ -146,9 +146,11 @@ inputs). Two ways:
 - **B. Frozen replacements** (recommended): record `entry index → replacement bytes` during
   prepare and store it on the blob; `openBlob` copies the upstream stream and substitutes those
   entries (headers keep their original fields except `Size`, as rewrite.go:106-108 does today).
-  Deterministic by construction, no YAML work on GET. Costs the rewritten files' bytes per held
-  record (typically tens of KiB, ~250 KiB for kube-prometheus-stack), released when the record
-  expires. The existing dependency rewrite can move to the same mechanism later; not required.
+  Deterministic by construction, no YAML work on GET. As built, the record holds the splices
+  (offset, old length, replacement) per entry instead of the rewritten files, so it costs about
+  the replaced image references' bytes, released when the record expires (Implementation notes,
+  "Retained memory"). The existing dependency rewrite can move to the same mechanism later; not
+  required.
 
 Either way: gzip recompression (rewrite.go:85, default level) and tar header copying
 (rewrite.go:112) are deterministic within one binary, which is all that is needed because records
@@ -181,12 +183,14 @@ reason). Clients ignore unknown annotations; tests and the bulk check read them.
 | `PREWARM_BLOBS` | `false` | also GET blobs |
 | `PREWARM_CONCURRENCY` | `4` | worker pool |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | milestone 7, Harbor admin required |
+| `AUTO_PROVISION_HOSTS` | `` | upstream host patterns auto-provisioning may use (`path.Match`, such as `quay.io,*.gcr.io`); required with auto-provisioning (Decision 7) |
+| `ALLOW_PRIVATE_NETWORKS` | `false` | existing SSRF switch; also permits IP addresses, single-label and cluster-internal hosts for auto-provisioning |
 
 Read with the existing `envReader` (cmd/serve.go:203-252): empty means unset, every invalid value
 is reported at start. Validation: `REWRITE_IMAGES=true` requires at least one mapping source;
 `IMAGE_MIRRORS` keys are bare hosts, targets parse as `host[:port][/path]` (reuse the
-`validateRewrite` checks, cmd/serve.go:256-271); auto-provision requires `HARBOR_URL` and
-credentials.
+`validateRewrite` checks, cmd/serve.go:256-271); auto-provision requires `HARBOR_URL`,
+credentials and `AUTO_PROVISION_HOSTS`.
 
 No `_FILE` variants: nothing in the codebase supports them. The chart renders every
 `app.env_vars` entry as a literal `value:` (chart/templates/deployment.yaml:76-79), so the chart
@@ -350,7 +354,8 @@ Where the implementation differs from the text above, and why:
 - **Config.** `HARBOR_URL` must be `http(s)://host[:port]` and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
   without credentials `GET /registries` always fails. `PREWARM_CONCURRENCY` is capped at 256.
 - **Pre-warm.** A reference with a tag is warmed by tag even when it also has a digest; one without tag or digest
-  is a failure. Recently warmed references (10 min) are not queued again. The network code lives in
+  is a failure. Recently warmed references (10 min) are not queued again; a failed one is, by the next chart that
+  hands it over. A failing platform of an index does not stop the others. The network code lives in
   `internal/prewarm`, configured with a `func(host) (authn.Authenticator, insecure bool)`; one puller per
   reference, because a long-lived go-containerregistry puller keeps a reader per repository it saw.
 
@@ -369,8 +374,12 @@ Architecture review rework (2026-11-30):
   and 20.8k allocations per rewrite; a 5 MiB file 123 ms, 69 MB and 434k allocations, 21 MiB live while the
   node tree is held. With `PREPARE_CONCURRENCY=4` that is about 105 MiB at worst, so no extra cap.
 - **Repeated preparations.** A version prepared again with the same result does not log, count or pre-warm
-  again (last report per version, 16384 remembered); unmapped hosts still go to provisioning, which spaces its
+  again (SHA-256 of the last report per version, 16384 remembered); unmapped hosts still go to provisioning, which spaces its
   own retries.
+- **Private hosts.** Besides Decision 7's IP addresses and single-label hosts, auto-provisioning refuses IPv4
+  shorthands (`127.1`, a numeric last label) and the suffixes `.local`, `.internal`, `.svc`, `.lan`,
+  `.localdomain`, `.localhost`, `.home.arpa` without `ALLOW_PRIVATE_NETWORKS=true`. Names are not resolved:
+  Harbor resolves them later, so a check here could not hold, and the allowlist stays the control.
 - **Names.** `rewriteChartYAML` is `rewriteDependencies`; `images.Snapshot` is `images.Mapping` (a host to
   target table, `Source.Mapping`); `Prewarmer.Wait` and `Provisioner.Wait` are gone, the workers stop with the
   serve context.

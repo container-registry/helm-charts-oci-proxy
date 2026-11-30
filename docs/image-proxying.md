@@ -81,8 +81,9 @@ Example, with `quay.io` mapped to `harbor.example.com/quay-proxy`:
 - Images that appear only inside `templates/`, not in `values.yaml`, are not discovered and not rewritten.
 - A chart in which nothing was rewritten is served byte for byte as upstream: its chart layer has the same digest
   as with rewriting disabled. The manifest digest still differs when the manifest lists unmapped references.
-- A chart in which rewriting fails is served unmodified, with a warning in the log. A chart is never refused
-  because of image rewriting. Rewriting fails when `values.yaml` does not parse as YAML, or when one mapping
+- A chart in which image rewriting fails is served with its images unchanged, with a warning in the log; with
+  `REWRITE_DEPENDENCIES=true` its dependencies are still rewritten. A chart is never refused because of image
+  rewriting. Rewriting fails when `values.yaml` does not parse as YAML, or when one mapping
   repeats one of the keys `registry`, `repository`, `image`, `tag` or `digest`: which value Helm uses then depends
   on its YAML parser, so the proxy does not guess.
 - A rewritten chart has a different digest than the upstream chart.
@@ -586,6 +587,8 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
 - At most `PREWARM_CONCURRENCY` (default `4`) requests run at once. Repeated references are requested once. The
   queue is bounded; references that do not fit are dropped and counted in `prewarm_dropped`.
 - Pre-warming runs in the background. It never delays or fails a chart pull.
+- A reference that failed is requested again the next time a prepared chart hands it over; a platform that fails
+  does not stop the other platforms of an index.
 
 ### Steps
 
@@ -638,16 +641,20 @@ that has none yet.
 
 > [!WARNING]
 > Opt-in. With `AUTO_PROVISION_PROXY_CACHE=true`, pulling a chart can create projects in Harbor. Anyone who can
-> pull through the proxy can cause this for any registry named in any chart.
+> pull through the proxy can cause this for any registry that matches `AUTO_PROVISION_HOSTS` and is named in any
+> chart, so a broad pattern such as `*` extends it to every registry.
 
 ### Behaviour
 
 `AUTO_PROVISION_PROXY_CACHE=true` requires `HARBOR_URL`, credentials and `AUTO_PROVISION_HOSTS`; without them
 the proxy does not start. `AUTO_PROVISION_HOSTS` lists the upstream hosts Harbor may be pointed at, as
 comma-separated patterns such as `quay.io,*.gcr.io` (`*` matches any characters, including dots; `*` alone allows
-every host). IP addresses and single-label hosts (`10.0.0.1:2375`, `169.254.169.254`, `localhost:5000`, `registry`)
-are refused unless `ALLOW_PRIVATE_NETWORKS=true`, because any chart can name them and Harbor would then connect to
-internal services. A refused host is logged with the reason and stays unmapped.
+every host). IP addresses and single-label hosts (`10.0.0.1:2375`, `169.254.169.254`, `localhost:5000`, `registry`),
+IPv4 shorthands such as `127.1`, and names under `.local`, `.internal`, `.svc`, `.lan`, `.localdomain`,
+`.localhost` and `.home.arpa` are refused unless `ALLOW_PRIVATE_NETWORKS=true`, because any chart can name them and
+Harbor would then connect to internal services. The proxy does not resolve host names: Harbor does, later, so a
+public name that resolves to a private address is only kept out by `AUTO_PROVISION_HOSTS`. A refused host is
+logged with the reason and stays unmapped.
 
 For an allowed upstream host without a mapping, the proxy creates:
 
@@ -858,9 +865,9 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `REWRITE_IMAGES` | `false` | Enable discovery and rewriting. Requires `IMAGE_MIRRORS` or `HARBOR_URL`. |
+| `REWRITE_IMAGES` | `false` | Enable discovery and rewriting. Requires `IMAGE_MIRRORS` or `HARBOR_URL`. The settings below are validated at start but take effect only with `REWRITE_IMAGES=true`, so it switches image rewriting, pre-warming and auto-provisioning off together. |
 | `IMAGE_MIRRORS` | empty | Static mapping, comma-separated `<registry host>=<target>`, for example `docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy`. Keys are bare hosts; targets are `host[:port][/path]`. Wins over Harbor for the same host. |
-| `HARBOR_URL` | empty | Enables Harbor discovery: `https://host[:port]` (or `http://`), no path. The target host is the host of this URL. Pre-warm requests to targets on this host use the Harbor credentials. Requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`. |
+| `HARBOR_URL` | empty | Enables Harbor discovery: `https://host[:port]` (or `http://`, which sends the credentials unencrypted), no path. The target host is the host of this URL. Pre-warm requests to targets on this host use the Harbor credentials. Requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`. |
 | `HARBOR_USERNAME` / `HARBOR_PASSWORD` | empty | System robot with `project:list` and `registry:list`; a Harbor administrator for auto-provisioning. |
 | `REWRITE_IMPLICIT_REGISTRY` | `false` | Also rewrite references without a registry as `docker.io`. |
 | `IMAGE_MAPPING_TTL` | `300` | Seconds the Harbor mapping is cached. |
