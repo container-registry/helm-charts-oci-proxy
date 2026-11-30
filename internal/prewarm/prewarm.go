@@ -38,11 +38,36 @@ const (
 	maxWarmed = 10000
 )
 
+// Reference selects what is requested for an image reference that carries
+// both a tag and a digest. A reference with only one of them is requested by
+// that one.
+type Reference string
+
+const (
+	ReferenceTag Reference = "tag"
+	// ReferenceDigest requests what a container runtime pulls; after the tag
+	// moved, the tag names another image.
+	ReferenceDigest Reference = "digest"
+	ReferenceBoth   Reference = "both"
+)
+
+// ParseReference accepts exactly tag, digest or both.
+func ParseReference(s string) (Reference, error) {
+	switch r := Reference(s); r {
+	case ReferenceTag, ReferenceDigest, ReferenceBoth:
+		return r, nil
+	}
+	return "", fmt.Errorf("must be one of tag, digest, both, got %q", s)
+}
+
 // Config configures a Prewarmer.
 type Config struct {
 	Concurrency int
 	// Blobs also requests the config and layer blobs of every image.
 	Blobs bool
+	// Reference applies to references with a tag and a digest; empty means
+	// ReferenceDigest.
+	Reference Reference
 	// Registry returns how to reach a target registry host: its credentials
 	// and whether it speaks plain HTTP.
 	Registry func(host string) (auth authn.Authenticator, insecure bool)
@@ -62,6 +87,9 @@ type Prewarmer struct {
 
 // New starts cfg.Concurrency workers that stop with ctx.
 func New(ctx context.Context, cfg Config) *Prewarmer {
+	if cfg.Reference == "" {
+		cfg.Reference = ReferenceDigest
+	}
 	if cfg.Registry == nil {
 		cfg.Registry = func(string) (authn.Authenticator, bool) { return authn.Anonymous, false }
 	}
@@ -136,41 +164,59 @@ func (p *Prewarmer) done(key string, warmed bool) {
 	p.warmed[key] = now
 }
 
-// warmRef is the reference requested for a rewritten image: by tag, or by
-// digest when it has no tag.
-func warmRef(to string) string {
+// warmRefs lists the references requested for a rewritten image, following
+// mode when it has both a tag and a digest.
+func warmRefs(to string, mode Reference) []string {
 	repo, tag, digest := images.SplitReference(to)
 	switch {
+	case tag != "" && digest != "":
+		switch mode {
+		case ReferenceTag:
+			return []string{repo + ":" + tag}
+		case ReferenceBoth:
+			return []string{repo + ":" + tag, repo + "@" + digest}
+		}
+		return []string{repo + "@" + digest}
 	case tag != "":
-		return repo + ":" + tag
+		return []string{repo + ":" + tag}
 	case digest != "":
-		return repo + "@" + digest
+		return []string{repo + "@" + digest}
 	}
-	return ""
+	return nil
 }
 
 func (p *Prewarmer) warm(ctx context.Context, r images.Rewritten) error {
-	s := warmRef(r.To)
-	if s == "" {
+	refs := warmRefs(r.To, p.cfg.Reference)
+	if len(refs) == 0 {
 		return fmt.Errorf("no tag or digest")
 	}
-	host, _, _ := strings.Cut(s, "/")
+	host, _, _ := strings.Cut(refs[0], "/")
 	auth, insecure := p.cfg.Registry(host)
 	var opts []name.Option
 	if insecure {
 		opts = append(opts, name.Insecure)
 	}
-	ref, err := name.ParseReference(s, opts...)
-	if err != nil {
-		return err
-	}
-	// One puller per reference: it shares the token handshake between the
-	// index, its platform manifests and blobs, and is dropped afterwards, as
-	// a long-lived puller keeps every repository it saw.
+	// One puller per rewritten image: it shares the token handshake between
+	// its references, the index, its platform manifests and blobs, and is
+	// dropped afterwards, as a long-lived puller keeps every repository it saw.
 	puller, err := remote.NewPuller(remote.WithAuth(auth), remote.WithUserAgent("helm-charts-oci-proxy"))
 	if err != nil {
 		return err
 	}
+	var errs []error
+	for _, s := range refs {
+		ref, err := name.ParseReference(s, opts...)
+		if err == nil {
+			err = p.warmRef(ctx, puller, ref)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", s, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p *Prewarmer) warmRef(ctx context.Context, puller *remote.Puller, ref name.Reference) error {
 	desc, err := puller.Get(ctx, ref)
 	if err != nil {
 		return err

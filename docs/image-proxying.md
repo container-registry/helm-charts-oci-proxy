@@ -580,6 +580,11 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   rewritten image through its target, by tag, or by digest for a reference that has only a digest. For a
   multi-platform image it also requests each platform manifest. Harbor stores each requested artifact in the
   proxy cache project.
+- `PREWARM_REFERENCE` decides how a reference with both a tag and a digest, such as
+  `repo:1.2@sha256:...`, is requested: `digest` (default) requests the digest, which is what a container
+  runtime pulls; `tag` requests the tag; `both` requests the tag and then the digest. After the tag moved
+  upstream, `tag` warms an image the runtime never pulls. References with only a tag or only a digest are
+  requested by that one in every mode.
 - Requests to targets on the `HARBOR_URL` host authenticate with `HARBOR_USERNAME` / `HARBOR_PASSWORD`. Requests
   to other targets are anonymous.
 - `PREWARM_BLOBS=true`: also requests the layers and config blobs, so Harbor stores the image content, not only
@@ -630,6 +635,9 @@ curl -fs "https://harbor.example.com/api/v2.0/projects/quay-proxy/repositories/j
   unchanged.
 - With a static mirror that logs requests, requests carry no `Authorization` header, and pre-warming shows up as `GET /v2/<path>/manifests/<tag>` requests,
   plus `GET /v2/<path>/blobs/<digest>` requests when `PREWARM_BLOBS=true`.
+- For a reference with a tag and a digest, the static mirror receives `GET /v2/<path>/manifests/<digest>` and no
+  request for the tag with the default `PREWARM_REFERENCE=digest`, `GET /v2/<path>/manifests/<tag>` and none for
+  the digest with `tag`, and both with `both`.
 
 ## 9. Auto-provisioning proxy cache projects
 
@@ -874,5 +882,6 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `PREWARM_IMAGES` | `false` | Request rewritten image manifests through the target after a chart is served. |
 | `PREWARM_BLOBS` | `false` | Also request blobs. |
 | `PREWARM_CONCURRENCY` | `4` | Concurrent pre-warm requests, 1 to 256. |
+| `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |
 | `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses and single-label hosts additionally need `ALLOW_PRIVATE_NETWORKS=true`. |

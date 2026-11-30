@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -304,14 +305,82 @@ func TestPrewarmDropsWhenQueueIsFull(t *testing.T) {
 	}
 }
 
-func TestWarmRef(t *testing.T) {
-	for in, want := range map[string]string{
-		"h.example.com/a/b:1.2@sha256:abc": "h.example.com/a/b:1.2",
-		"h.example.com:5000/a@sha256:abc":  "h.example.com:5000/a@sha256:abc",
-		"h.example.com:5000/a":             "",
+func TestWarmRefs(t *testing.T) {
+	const both = "h.example.com/a/b:1.2@sha256:abc"
+	for _, tc := range []struct {
+		in   string
+		mode Reference
+		want []string
+	}{
+		{both, ReferenceDigest, []string{"h.example.com/a/b@sha256:abc"}},
+		{both, "", []string{"h.example.com/a/b@sha256:abc"}},
+		{both, ReferenceTag, []string{"h.example.com/a/b:1.2"}},
+		{both, ReferenceBoth, []string{"h.example.com/a/b:1.2", "h.example.com/a/b@sha256:abc"}},
+		{"h.example.com:5000/a:1", ReferenceDigest, []string{"h.example.com:5000/a:1"}},
+		{"h.example.com:5000/a@sha256:abc", ReferenceTag, []string{"h.example.com:5000/a@sha256:abc"}},
+		{"h.example.com:5000/a@sha256:abc", ReferenceBoth, []string{"h.example.com:5000/a@sha256:abc"}},
+		{"h.example.com:5000/a", ReferenceBoth, nil},
 	} {
-		if got := warmRef(in); got != want {
-			t.Errorf("warmRef(%q) = %q, want %q", in, got, want)
+		if got := warmRefs(tc.in, tc.mode); !slices.Equal(got, tc.want) {
+			t.Errorf("warmRefs(%q, %q) = %q, want %q", tc.in, tc.mode, got, tc.want)
+		}
+	}
+}
+
+// After the tag moved, the digest still names the image the runtime pulls.
+func TestPrewarmReferenceWithMovedTag(t *testing.T) {
+	for _, tc := range []struct {
+		mode      Reference
+		tag, dgst bool
+	}{
+		{"", false, true},
+		{ReferenceDigest, false, true},
+		{ReferenceTag, true, false},
+		{ReferenceBoth, true, true},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			reg, host := newTestRegistry(t)
+			pinned, _, _ := seedImage(t, host+"/proxy/app:v1", 1)
+			seedImage(t, host+"/proxy/app:v1", 1)
+			reg.reset()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			p := New(ctx, Config{Concurrency: 1, Reference: tc.mode, Log: log.New(io.Discard, "", 0)})
+			before := prewarmRequests.Value()
+			p.Enqueue([]images.Rewritten{{To: host + "/proxy/app:v1@" + pinned}})
+			tagReq, digestReq := "GET /v2/proxy/app/manifests/v1", "GET /v2/proxy/app/manifests/"+pinned
+			var want []string
+			if tc.tag {
+				want = append(want, tagReq)
+			}
+			if tc.dgst {
+				want = append(want, digestReq)
+			}
+			waitFor(t, "manifest requests", func() bool { return contains(reg.requests(), want...) })
+			time.Sleep(100 * time.Millisecond)
+			reqs := reg.requests()
+			if !tc.tag && contains(reqs, tagReq) {
+				t.Errorf("tag requested: %q", reqs)
+			}
+			if !tc.dgst && contains(reqs, digestReq) {
+				t.Errorf("digest requested: %q", reqs)
+			}
+			if got := prewarmRequests.Value() - before; got != 1 {
+				t.Errorf("prewarm_requests grew by %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestParseReference(t *testing.T) {
+	for _, s := range []string{"tag", "digest", "both"} {
+		if r, err := ParseReference(s); err != nil || string(r) != s {
+			t.Errorf("ParseReference(%q) = %q, %v", s, r, err)
+		}
+	}
+	for _, s := range []string{"", "Digest", "latest", "tag,digest"} {
+		if _, err := ParseReference(s); err == nil {
+			t.Errorf("ParseReference(%q) accepted", s)
 		}
 	}
 }

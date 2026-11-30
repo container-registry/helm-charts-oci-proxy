@@ -440,19 +440,20 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 		}
 		return nil
 	})
-	sc.Step(`^after (\d+) seconds Harbor's registry received exactly (\d+) GET requests? for "([^"]*)"$`, func(sec, n int, path string) error {
-		if w.fake == nil {
-			return errFakeOnly
+	sc.Step(`^after (\d+) seconds `+registryName+` received exactly (\d+) GET requests? for "([^"]*)"$`, func(sec int, which string, n int, path string) error {
+		reg, err := w.registryNamed(which)
+		if err != nil {
+			return err
 		}
 		time.Sleep(time.Duration(sec) * time.Second)
 		c := 0
-		for _, q := range w.fake.reg.snapshot() {
+		for _, q := range reg.snapshot() {
 			if q.Method == http.MethodGet && q.Path == path {
 				c++
 			}
 		}
 		if c != n {
-			return fmt.Errorf("%d GET %s, want %d:\n%s", c, path, n, w.fake.reg.describe())
+			return fmt.Errorf("%d GET %s, want %d:\n%s", c, path, n, reg.describe())
 		}
 		return nil
 	})

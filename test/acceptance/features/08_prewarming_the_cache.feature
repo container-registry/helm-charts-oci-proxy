@@ -104,6 +104,44 @@ Feature: 8. Pre-warming the cache
       /v2/ghcr-proxy/x/digest/manifests/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
       """
 
+  # The edge fixture's ghcr.io/x/both:1.2@<digest> carries a tag and a digest; its digest is that of empty
+  # content, so the requests are answered 404 and only their paths are checked.
+  Scenario: A reference with a tag and a digest is warmed by digest (PREWARM_REFERENCE=digest, default)
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=ghcr.io=mirror.example.com/ghcr-proxy PREWARM_IMAGES=true
+    When I pull "charts.example.com/fixtures/edge" version "0.1.0" through the proxy
+    Then within 10 seconds the static mirror received GET requests, answered or not, for:
+      """
+      /v2/ghcr-proxy/x/both/manifests/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+      """
+    And after 2 seconds the static mirror received exactly 0 GET requests for "/v2/ghcr-proxy/x/both/manifests/1.2"
+
+  Scenario: PREWARM_REFERENCE=tag warms a reference with a tag and a digest by tag
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=ghcr.io=mirror.example.com/ghcr-proxy PREWARM_IMAGES=true PREWARM_REFERENCE=tag
+    When I pull "charts.example.com/fixtures/edge" version "0.1.0" through the proxy
+    Then within 10 seconds the static mirror received GET requests, answered or not, for:
+      """
+      /v2/ghcr-proxy/x/both/manifests/1.2
+      """
+    And after 2 seconds the static mirror received exactly 0 GET requests for "/v2/ghcr-proxy/x/both/manifests/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+  Scenario: PREWARM_REFERENCE=both warms a reference with a tag and a digest by tag and by digest
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=ghcr.io=mirror.example.com/ghcr-proxy PREWARM_IMAGES=true PREWARM_REFERENCE=both
+    When I pull "charts.example.com/fixtures/edge" version "0.1.0" through the proxy
+    Then within 10 seconds the static mirror received GET requests, answered or not, for:
+      """
+      /v2/ghcr-proxy/x/both/manifests/1.2
+      /v2/ghcr-proxy/x/both/manifests/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+      """
+
+  Scenario: PREWARM_REFERENCE leaves references with only a tag or only a digest unchanged
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=ghcr.io=mirror.example.com/ghcr-proxy PREWARM_IMAGES=true PREWARM_REFERENCE=tag
+    When I pull "charts.example.com/fixtures/edge" version "0.1.0" through the proxy
+    Then within 10 seconds the static mirror received GET requests, answered or not, for:
+      """
+      /v2/ghcr-proxy/x/y/manifests/1
+      /v2/ghcr-proxy/x/digest/manifests/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+      """
+
   Scenario: Repeated references are requested once
     Given the proxy runs with Harbor discovery and PREWARM_IMAGES=true
     When I pull "charts.example.com/fixtures/dupes" version "0.1.0" through the proxy

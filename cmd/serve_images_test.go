@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/harbor"
+	"github.com/container-registry/helm-charts-oci-proxy/internal/prewarm"
 	"github.com/google/go-containerregistry/pkg/authn"
 )
 
@@ -18,7 +19,8 @@ func TestImageConfigDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	ic := c.images
-	if ic.rewrite || ic.implicit || ic.prewarm || ic.prewarmBlobs || ic.autoProvision || ic.mappingTTL != 300*time.Second || ic.prewarmConcurrency != 4 {
+	if ic.rewrite || ic.implicit || ic.prewarm || ic.prewarmBlobs || ic.autoProvision || ic.mappingTTL != 300*time.Second || ic.prewarmConcurrency != 4 ||
+		ic.prewarmReference != prewarm.ReferenceDigest {
 		t.Errorf("defaults %+v", ic)
 	}
 	if b, err := ic.build(t.Context(), log.New(io.Discard, "", 0)); b != nil || err != nil {
@@ -38,6 +40,8 @@ func TestImageConfigRejects(t *testing.T) {
 			[]string{"https://quay.io", "https://h.example.com/b"}},
 		{map[string]string{"IMAGE_MAPPING_TTL": "0"}, []string{"IMAGE_MAPPING_TTL"}},
 		{map[string]string{"PREWARM_CONCURRENCY": "0"}, []string{"PREWARM_CONCURRENCY"}},
+		{map[string]string{"PREWARM_REFERENCE": "latest"}, []string{"PREWARM_REFERENCE"}},
+		{map[string]string{"PREWARM_REFERENCE": "Digest"}, []string{"PREWARM_REFERENCE"}},
 		{map[string]string{"PREWARM_IMAGES": "maybe", "PREWARM_CONCURRENCY": "many"}, []string{"PREWARM_IMAGES", "PREWARM_CONCURRENCY"}},
 		{map[string]string{"REWRITE_IMPLICIT_REGISTRY": "maybe", "PREWARM_BLOBS": "x", "AUTO_PROVISION_PROXY_CACHE": "y"},
 			[]string{"REWRITE_IMPLICIT_REGISTRY", "PREWARM_BLOBS", "AUTO_PROVISION_PROXY_CACHE"}},
@@ -85,6 +89,17 @@ func TestImageConfigAccepts(t *testing.T) {
 	ic, err := c.images.build(t.Context(), log.New(io.Discard, "", 0))
 	if err != nil || ic == nil || ic.Prewarm == nil || ic.Provision == nil || ic.Source == nil {
 		t.Fatalf("built %+v, %v", ic, err)
+	}
+}
+
+func TestImageConfigPrewarmReference(t *testing.T) {
+	for _, v := range []prewarm.Reference{prewarm.ReferenceTag, prewarm.ReferenceDigest, prewarm.ReferenceBoth} {
+		clearServeEnv(t)
+		t.Setenv("PREWARM_REFERENCE", string(v))
+		c, err := loadServeConfig()
+		if err != nil || c.images.prewarmReference != v {
+			t.Errorf("PREWARM_REFERENCE=%s: %q, %v", v, c.images.prewarmReference, err)
+		}
 	}
 }
 

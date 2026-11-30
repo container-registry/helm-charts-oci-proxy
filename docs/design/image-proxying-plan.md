@@ -101,7 +101,7 @@ after storeChart: prewarm.Enqueue(report.Rewritten)   async, never blocks
   (paged) joined on id for the upstream URL, instead of one `GET /registries/{id}` per project.
   Cached by `IMAGE_MAPPING_TTL` with singleflight. `EnsureProxyCache(host)` in milestone 7.
 - `internal/images/prewarm.go`: bounded worker pool with a dedup set and a queue limit; GET
-  manifest by tag through the target, if index GET each platform manifest, optionally GET blobs.
+  manifest by tag or digest through the target, if index GET each platform manifest, optionally GET blobs.
   `go-containerregistry/pkg/v1/remote` (same new module) for the token handshake.
 
 ### Bitnami guard and why there is no Chart.yaml hold-back
@@ -182,6 +182,7 @@ reason). Clients ignore unknown annotations; tests and the bulk check read them.
 | `PREWARM_IMAGES` | `false` | warm manifests after rewrite |
 | `PREWARM_BLOBS` | `false` | also GET blobs |
 | `PREWARM_CONCURRENCY` | `4` | worker pool |
+| `PREWARM_REFERENCE` | `digest` | `tag`, `digest` or `both` for a reference with tag and digest (Decision 10) |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | milestone 7, Harbor admin required |
 | `AUTO_PROVISION_HOSTS` | `` | upstream host patterns auto-provisioning may use (`path.Match`, such as `quay.io,*.gcr.io`); required with auto-provisioning (Decision 7) |
 | `ALLOW_PRIVATE_NETWORKS` | `false` | existing SSRF switch; also permits IP addresses, single-label and cluster-internal hosts for auto-provisioning |
@@ -301,6 +302,11 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
    the mapping carries no source flag.
 9. Chart: no `imageRewriting` block. Settings go through `app.env_vars`, the password through a
    new `extraEnv` list (allows `valueFrom.secretKeyRef`).
+10. A reference with both a tag and a digest (`repo:tag@sha256:...`) is pre-warmed according to
+    `PREWARM_REFERENCE`: `digest` (default), `tag` or `both` (two GETs, no deduplication when both
+    name the same manifest). Container runtimes pull such a reference by digest, so warming the tag
+    warms the wrong image once the tag moved; the operator decides. References with only a tag or
+    only a digest are unaffected.
 
 ## Review log
 
@@ -353,11 +359,12 @@ Where the implementation differs from the text above, and why:
   expired; a manifest digest still resolves until cleanup. `Config.CacheTTL` zero means 60 s.
 - **Config.** `HARBOR_URL` must be `http(s)://host[:port]` and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
   without credentials `GET /registries` always fails. `PREWARM_CONCURRENCY` is capped at 256.
-- **Pre-warm.** A reference with a tag is warmed by tag even when it also has a digest; one without tag or digest
-  is a failure. Recently warmed references (10 min) are not queued again; a failed one is, by the next chart that
-  hands it over. A failing platform of an index does not stop the others. The network code lives in
-  `internal/prewarm`, configured with a `func(host) (authn.Authenticator, insecure bool)`; one puller per
-  reference, because a long-lived go-containerregistry puller keeps a reader per repository it saw.
+- **Pre-warm.** A reference with both a tag and a digest is warmed as `PREWARM_REFERENCE` says (Decision 10,
+  default by digest); one without tag or digest is a failure. Recently warmed references (10 min) are not queued
+  again; a failed one is, by the next chart that hands it over. A failing platform of an index does not stop the
+  others. The network code lives in `internal/prewarm`, configured with a
+  `func(host) (authn.Authenticator, insecure bool)`; one puller per rewritten reference (shared by its tag and
+  digest requests), because a long-lived go-containerregistry puller keeps a reader per repository it saw.
 
 Architecture review rework (2026-11-30):
 

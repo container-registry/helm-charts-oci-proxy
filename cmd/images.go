@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type imageConfig struct {
 	prewarm            bool
 	prewarmBlobs       bool
 	prewarmConcurrency int
+	prewarmReference   prewarm.Reference
 	autoProvision      bool
 	provisionHosts     []string
 	// allowPrivate is ALLOW_PRIVATE_NETWORKS.
@@ -48,6 +50,11 @@ func readImageConfig(r *envReader) imageConfig {
 		prewarmConcurrency: r.int("PREWARM_CONCURRENCY", 4, 1, maxPrewarmConcurrency),
 		autoProvision:      r.bool("AUTO_PROVISION_PROXY_CACHE", false),
 	}
+	ref, rerr := prewarm.ParseReference(r.str("PREWARM_REFERENCE", string(prewarm.ReferenceDigest)))
+	if rerr != nil {
+		r.add(fmt.Errorf("PREWARM_REFERENCE %w", rerr))
+	}
+	c.prewarmReference = ref
 	mirrors, err := images.ParseMirrors(r.str("IMAGE_MIRRORS", ""))
 	r.add(err)
 	c.mirrors = mirrors
@@ -97,7 +104,7 @@ func (c imageConfig) build(ctx context.Context, log harbor.Logger) (*manifest.Im
 	ic.Source = sources
 	if c.prewarm {
 		ic.Prewarm = prewarm.New(ctx, prewarm.Config{
-			Concurrency: c.prewarmConcurrency, Blobs: c.prewarmBlobs, Log: log,
+			Concurrency: c.prewarmConcurrency, Blobs: c.prewarmBlobs, Reference: c.prewarmReference, Log: log,
 			Registry: registryAccess(hc),
 		})
 	}
