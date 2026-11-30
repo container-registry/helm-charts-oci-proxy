@@ -3,6 +3,7 @@ package manifest
 import (
 	"expvar"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/errors"
@@ -93,7 +94,9 @@ func (m *Manifests) insert(repo string, r *record, refs ...string) {
 		old := entries[ref]
 		// A concurrent preparation can store the chart under a digest that
 		// another one just failed to resolve; the failure must not hide it.
-		if r.err != nil && old != nil && old.err == nil {
+		// An expired version is prepared again, so its failure is kept.
+		if r.err != nil && old != nil && old.err == nil &&
+			(strings.HasPrefix(ref, string(digest.SHA256)+":") || !time.Now().After(old.expires)) {
 			continue
 		}
 		if old != nil && old.err != nil {
