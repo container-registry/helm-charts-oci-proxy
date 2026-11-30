@@ -1,5 +1,6 @@
 # The same key twice: Helm's loader keeps the last one, a YAML node walk sees both.
-# Used to make image rewriting fail; adjust once the failure modes of the implementation are known.
+# Image rewriting refuses a duplicate key (TestRewriteValuesDuplicateImageKeyFails), so this chart is
+# served with its images unchanged.
 image:
   repository: quay.io/org/broken
   tag: "1"

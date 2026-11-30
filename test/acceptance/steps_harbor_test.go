@@ -347,7 +347,7 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 		w.fake.reg.setDelay(time.Duration(ms) * time.Millisecond)
 		return nil
 	})
-	awaitGETs := func(sec int, which string, paths func(*recordingRegistry) ([]string, error)) error {
+	awaitGETs := func(sec int, which string, answered bool, paths func(*recordingRegistry) ([]string, error)) error {
 		reg, err := w.registryNamed(which)
 		if err != nil {
 			return err
@@ -357,7 +357,7 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 			return err
 		}
 		return within(time.Duration(sec)*time.Second, func() error {
-			if missing := reg.missingGETs(want); len(missing) > 0 {
+			if missing := reg.missingGETs(want, answered); len(missing) > 0 {
 				return fmt.Errorf("%s did not receive GET %s; it received:\n%s", which, strings.Join(missing, ", "), reg.describe())
 			}
 			return nil
@@ -378,10 +378,13 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 		}
 	}
 	sc.Step(`^within (\d+) seconds `+registryName+` received GET requests for:$`, func(sec int, which string, doc *godog.DocString) error {
-		return awaitGETs(sec, which, func(*recordingRegistry) ([]string, error) { return docLines(doc, true), nil })
+		return awaitGETs(sec, which, true, func(*recordingRegistry) ([]string, error) { return docLines(doc, true), nil })
+	})
+	sc.Step(`^within (\d+) seconds `+registryName+` received GET requests, answered or not, for:$`, func(sec int, which string, doc *godog.DocString) error {
+		return awaitGETs(sec, which, false, func(*recordingRegistry) ([]string, error) { return docLines(doc, true), nil })
 	})
 	sc.Step(`^within (\d+) seconds `+registryName+` received a GET for every platform manifest of "([^"]*)"$`, func(sec int, which, ref string) error {
-		return awaitGETs(sec, which, func(reg *recordingRegistry) ([]string, error) {
+		return awaitGETs(sec, which, true, func(reg *recordingRegistry) ([]string, error) {
 			paths, err := imagePaths(ref, "manifests", func(i seededImage) []string { return i.platformManifests })(reg)
 			if err == nil && len(paths) == 0 {
 				err = fmt.Errorf("%s is not a multi-platform image", ref)
@@ -390,7 +393,7 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 		})
 	})
 	sc.Step(`^within (\d+) seconds `+registryName+` received GET requests for the blobs of "([^"]*)"$`, func(sec int, which, ref string) error {
-		return awaitGETs(sec, which, imagePaths(ref, "blobs", func(i seededImage) []string { return i.blobs }))
+		return awaitGETs(sec, which, true, imagePaths(ref, "blobs", func(i seededImage) []string { return i.blobs }))
 	})
 	sc.Step(`^every manifest request to Harbor's registry was authorized with a token issued to "([^"]*)"$`, func(user string) error {
 		if w.fake == nil {
@@ -483,8 +486,25 @@ type envVar struct {
 	} `json:"valueFrom"`
 }
 
-// deploymentEnv returns the env of the first container of the rendered Deployment.
-func (w *world) deploymentEnv() ([]envVar, error) {
+type renderedDeployment struct {
+	Kind string `json:"kind"`
+	Spec struct {
+		Replicas *int `json:"replicas"`
+		Strategy struct {
+			Type string `json:"type"`
+		} `json:"strategy"`
+		Template struct {
+			Spec struct {
+				Containers []struct {
+					Env []envVar `json:"env"`
+				} `json:"containers"`
+			} `json:"spec"`
+		} `json:"template"`
+	} `json:"spec"`
+}
+
+// deployment returns the Deployment of the rendered proxy chart.
+func (w *world) deployment() (*renderedDeployment, error) {
 	if w.ownChart == nil {
 		return nil, fmt.Errorf("the proxy's chart was not rendered")
 	}
@@ -492,27 +512,25 @@ func (w *world) deploymentEnv() ([]envVar, error) {
 		return nil, fmt.Errorf("rendering the proxy's chart failed: %w", w.ownChart.err)
 	}
 	for _, doc := range strings.Split(w.ownChart.output, "\n---") {
-		var obj struct {
-			Kind string `json:"kind"`
-			Spec struct {
-				Template struct {
-					Spec struct {
-						Containers []struct {
-							Env []envVar `json:"env"`
-						} `json:"containers"`
-					} `json:"spec"`
-				} `json:"template"`
-			} `json:"spec"`
-		}
+		var obj renderedDeployment
 		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil || obj.Kind != "Deployment" {
 			continue
 		}
-		if len(obj.Spec.Template.Spec.Containers) == 0 {
-			return nil, fmt.Errorf("the Deployment has no containers")
-		}
-		return obj.Spec.Template.Spec.Containers[0].Env, nil
+		return &obj, nil
 	}
 	return nil, fmt.Errorf("the rendered chart has no Deployment")
+}
+
+// deploymentEnv returns the env of the first container of the rendered Deployment.
+func (w *world) deploymentEnv() ([]envVar, error) {
+	d, err := w.deployment()
+	if err != nil {
+		return nil, err
+	}
+	if len(d.Spec.Template.Spec.Containers) == 0 {
+		return nil, fmt.Errorf("the Deployment has no containers")
+	}
+	return d.Spec.Template.Spec.Containers[0].Env, nil
 }
 
 func registerOwnChartSteps(sc *godog.ScenarioContext, w *world) {
@@ -533,6 +551,16 @@ func registerOwnChartSteps(sc *godog.ScenarioContext, w *world) {
 		b, _ := json.Marshal(env)
 		return envVar{}, fmt.Errorf("the Deployment env has no %s: %s", name, b)
 	}
+	sc.Step(`^the Deployment has (\d+) replicas? and the "([^"]*)" strategy$`, func(n int, strategy string) error {
+		d, err := w.deployment()
+		if err != nil {
+			return err
+		}
+		if d.Spec.Replicas == nil || *d.Spec.Replicas != n || d.Spec.Strategy.Type != strategy {
+			return fmt.Errorf("the Deployment has replicas %v and strategy %q, want %d and %q", d.Spec.Replicas, d.Spec.Strategy.Type, n, strategy)
+		}
+		return nil
+	})
 	sc.Step(`^the Deployment env contains "([^"]*)" with the value "([^"]*)"$`, func(name, value string) error {
 		e, err := find(name)
 		if err != nil {

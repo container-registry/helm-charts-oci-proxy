@@ -18,6 +18,8 @@ Feature: 1. Concepts and how it works
     Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=quay.io=harbor.example.com/quay-proxy
     When I fetch the manifest of "charts.jetstack.io/cert-manager" version "1.17.1" with the query "rewrite_images=false"
     Then the manifest has the annotation "io.container-registry.chartproxy.images.rewritten"
+    When I download the chart layer of that manifest
+    Then the downloaded layer contains "repository: harbor.example.com/quay-proxy/jetstack/cert-manager-controller" in "cert-manager/values.yaml"
 
   Scenario: Registries without a mapping are left untouched and reported
     Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=ghcr.io=harbor.example.com/ghcr-proxy,docker.io=harbor.example.com/dockerhub-proxy

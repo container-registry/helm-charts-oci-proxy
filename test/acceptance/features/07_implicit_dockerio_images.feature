@@ -33,3 +33,4 @@ Feature: 7. Implicit docker.io images
     And the pulled chart's "values.yaml" contains the line "repository: bitnami/redis"
     And the pulled chart's "values.yaml" contains the line "registry: """
     And the annotation "rewritten" has no entry from "bitnami/redis:7"
+    And the annotation "unmapped" contains an entry from "bitnami/redis:7" with reason "implicit-registry-disabled"

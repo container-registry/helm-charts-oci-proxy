@@ -76,6 +76,8 @@ Feature: 3. Harbor proxy cache integration
     When I render "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
     Then the rendered images include "quay.io/jetstack/cert-manager-controller:v1.17.1"
     And the counter "harbor_mapping_errors" is at least 1
+    When I render "charts.example.com/bitnami/valkey" version "2.2.3" through the proxy
+    Then the rendered images include "harbor.example.com/dockerhub-proxy/bitnami/valkey:8.0.2-debian-12-r0"
 
   @harbor
   Scenario: The robot of step 2 can list the proxy cache project and its endpoint

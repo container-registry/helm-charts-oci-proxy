@@ -72,7 +72,7 @@ Feature: 8. Pre-warming the cache
     When I note the counter "prewarm_failures"
     And I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
     Then within 10 seconds the counter "prewarm_requests" is at least 5
-    And the counter "prewarm_failures" is unchanged
+    And after 2 seconds the counter "prewarm_failures" is unchanged
 
   Scenario: Requests to a static mirror are anonymous GETs of manifests and, with PREWARM_BLOBS=true, blobs
     Given the static mirror "mirror.example.com" can serve these images:
@@ -98,7 +98,8 @@ Feature: 8. Pre-warming the cache
   Scenario: A reference that has only a digest is warmed by digest
     Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=ghcr.io=mirror.example.com/ghcr-proxy PREWARM_IMAGES=true
     When I pull "charts.example.com/fixtures/edge" version "0.1.0" through the proxy
-    Then within 10 seconds the static mirror received GET requests for:
+    # The fixture's digest is that of empty content, which no image has, so the request is answered 404.
+    Then within 10 seconds the static mirror received GET requests, answered or not, for:
       """
       /v2/ghcr-proxy/x/digest/manifests/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
       """

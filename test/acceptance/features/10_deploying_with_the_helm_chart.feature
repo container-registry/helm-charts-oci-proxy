@@ -38,7 +38,8 @@ Feature: 10. Deploying with the Helm chart
           - secretName: chartproxy-tls
             hosts: [chartproxy.example.com]
       """
-    Then the Deployment env contains "REWRITE_IMAGES" with the value "true"
+    Then the Deployment has 1 replica and the "Recreate" strategy
+    And the Deployment env contains "REWRITE_IMAGES" with the value "true"
     And the Deployment env contains "HARBOR_URL" with the value "https://harbor.example.com"
     And the Deployment env contains "HARBOR_USERNAME" from the secret "chartproxy-harbor" key "username" and no literal value
     And the Deployment env contains "HARBOR_PASSWORD" from the secret "chartproxy-harbor" key "password" and no literal value

@@ -177,6 +177,18 @@ func registerChartSteps(sc *godog.ScenarioContext, w *world) {
 		w.layer, err = w.downloadBlob(chartRef, layer)
 		return err
 	})
+	sc.Step(`^I download the chart layer of that manifest$`, func() error {
+		m, err := w.okManifest()
+		if err != nil {
+			return err
+		}
+		layer, err := m.chartLayer()
+		if err != nil {
+			return err
+		}
+		w.layer, err = w.downloadBlob(m.chartRef, layer)
+		return err
+	})
 	sc.Step(`^the downloaded layer matches the digest in that manifest$`, func() error {
 		layer, err := w.manifest.chartLayer()
 		if err != nil {
@@ -781,23 +793,31 @@ func registerAnnotationSteps(sc *godog.ScenarioContext, w *world) {
 		if err != nil {
 			return err
 		}
-		imgs := r.images()
-		matched := 0
-		for _, e := range got {
-			for _, img := range imgs {
-				if img == e.From {
-					return fmt.Errorf("rendered %s, want %s", img, e.To)
-				}
-				if img == e.To {
-					matched++
-				}
-			}
+		// Repositories are compared, as templates may render a tag differently
+		// from its source text (the edge fixture's tag 1.10 renders as 1.1).
+		var repos []string
+		for _, img := range r.images() {
+			repos = append(repos, repositoryOf(img))
 		}
-		if matched == 0 {
-			return fmt.Errorf("no rendered image equals a rewritten to: %v", imgs)
+		for _, e := range got {
+			if slices.Contains(repos, repositoryOf(e.From)) {
+				return fmt.Errorf("rendered %s unchanged, want %s", e.From, e.To)
+			}
+			if !slices.Contains(repos, repositoryOf(e.To)) {
+				return fmt.Errorf("%s is not rendered as %s: %v", e.From, e.To, repos)
+			}
 		}
 		return nil
 	})
+}
+
+// repositoryOf is an image reference without its tag and digest.
+func repositoryOf(ref string) string {
+	ref, _, _ = strings.Cut(ref, "@")
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		ref = ref[:i]
+	}
+	return ref
 }
 
 // splitRegistry applies the registry rule of chapter 6: the first path segment

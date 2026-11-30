@@ -165,7 +165,9 @@ func (r *rendered) imageLines() []string {
 	return out
 }
 
-var imageValue = regexp.MustCompile(`(?:image: |solver-image=)"?([^"\s]+)"?`)
+// imageValue accepts every solver-image form imageLine keeps: =, : or a
+// space before the value.
+var imageValue = regexp.MustCompile(`(?:image: |solver-image[=:\s]\s*)"?([^"\s]+)"?`)
 
 func (r *rendered) images() []string {
 	var out []string

@@ -117,7 +117,7 @@ func registerProxySteps(sc *godog.ScenarioContext, w *world) {
 			return err
 		}
 		count := strconv.Itoa(len(entries))
-		countRe := regexp.MustCompile(`\b` + count + `\b`)
+		countRe := regexp.MustCompile(`(^|\D)` + count + ` rewritten\b`)
 		var chartLines []string
 		for _, l := range strings.Split(w.proxyLog(), "\n") {
 			for _, e := range entries {
@@ -174,7 +174,7 @@ func registerProxySteps(sc *godog.ScenarioContext, w *world) {
 		}
 		return nil
 	})
-	sc.Step(`^the counter "([^"]*)" is unchanged$`, func(name string) error {
+	unchanged := func(name string) error {
 		got, err := w.counter(name)
 		if err != nil {
 			return err
@@ -183,6 +183,13 @@ func registerProxySteps(sc *godog.ScenarioContext, w *world) {
 			return fmt.Errorf("%s = %d, noted %d before", name, got, w.noted[name])
 		}
 		return nil
+	}
+	sc.Step(`^the counter "([^"]*)" is unchanged$`, unchanged)
+	// A failure counted when a background request returns can lag the
+	// counter of started requests, so the check waits for those to end.
+	sc.Step(`^after (\d+) seconds the counter "([^"]*)" is unchanged$`, func(sec int, name string) error {
+		time.Sleep(time.Duration(sec) * time.Second)
+		return unchanged(name)
 	})
 	sc.Step(`^the counters (.+) are published$`, func(list string) error {
 		vars, err := w.counters()

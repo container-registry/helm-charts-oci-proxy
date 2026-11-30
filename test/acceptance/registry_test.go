@@ -196,11 +196,13 @@ func (r *recordingRegistry) seededImage(ref string) (seededImage, error) {
 	return s, nil
 }
 
-// missingGETs lists the paths that have not been requested with GET yet.
-func (r *recordingRegistry) missingGETs(paths []string) []string {
+// missingGETs lists the paths that have not been requested with GET yet. With
+// answered, only a successful answer counts; a 401 before the token handshake
+// or a 404 does not.
+func (r *recordingRegistry) missingGETs(paths []string, answered bool) []string {
 	got := map[string]bool{}
 	for _, q := range r.snapshot() {
-		if q.Method == http.MethodGet {
+		if q.Method == http.MethodGet && (!answered || q.Status < 400) {
 			got[q.Path] = true
 		}
 	}

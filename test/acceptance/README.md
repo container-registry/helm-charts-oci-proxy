@@ -17,7 +17,8 @@ ACCEPTANCE_TAGS='@harbor' go test -tags acceptance ./test/acceptance/
 The files carry the `acceptance` build tag, like the existing `integration` tag, so `go test ./...`
 (`task app:test`, CI) does not run it. godog runs in strict mode: undefined
 or pending steps fail. Tags come from `-godog.tags`, else `ACCEPTANCE_TAGS`, else
-`~@network && ~@harbor`. `ACCEPTANCE_KEEP=1` keeps the scratch directories.
+`~@network && ~@harbor`. `task app:acceptance` always passes `-godog.tags`, so with Task set `TAGS=...`
+instead of `ACCEPTANCE_TAGS`. `ACCEPTANCE_KEEP=1` keeps the scratch directories.
 
 ## Tags
 
@@ -78,7 +79,7 @@ Changes to the specs while implementing, each because the spec contradicted the 
 
 - Pod readiness and `CrashLoopBackOff` (chapter 10) need a cluster; the invalid-setting case is tested
   by starting the proxy with the literal env the chart renders.
-- One replica, `Recreate`, `.prov` verification, `ImagePullBackOff`, pull secrets for private projects,
+- One replica and `Recreate` are checked in the rendered Deployment only. `.prov` verification, `ImagePullBackOff`, pull secrets for private projects,
   and the install-time error of `proxy_cache_filter_pattern`: deployment or kubelet behaviour.
 - `prewarm_dropped` is only checked as published; the queue size is not specified.
 - "Harbor stores each requested artifact" is emulated by the fake (repositories are what had a
