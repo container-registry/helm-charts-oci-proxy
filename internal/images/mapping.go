@@ -79,14 +79,15 @@ func ValidHost(s string) bool {
 	host, port := s, ""
 	if h, p, err := net.SplitHostPort(s); err == nil {
 		host, port = h, p
-	} else if strings.Contains(s, ":") {
-		return false
-	}
-	if port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
+		// Atoi alone accepts an empty port after SplitHostPort and a sign.
+		if port == "" || strings.Trim(port, "0123456789") != "" {
 			return false
 		}
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	} else if strings.Contains(s, ":") {
+		return false
 	}
 	if host == "" {
 		return false
