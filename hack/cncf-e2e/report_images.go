@@ -15,6 +15,9 @@ type ImageStats struct {
 	Images       int            `json:"images"`
 	PodSpec      int            `json:"pod_spec_images"`
 	ByClass      map[string]int `json:"by_class"`
+	// walkFound and walkMissed count the images of charts with rewrite info
+	// only, the scope of WalkCoverage.
+	walkFound, walkMissed int
 	// WalkCoverage is the percentage of rendered images in charts with rewrite
 	// info that the proxy's values walk found (rewritten, unmapped or doubled),
 	// nil when no chart carried rewrite info.
@@ -34,7 +37,8 @@ func imageStats(results []Result) map[string]*ImageStats {
 		return s
 	}
 	for _, res := range results {
-		if res.Images == nil {
+		// A chart can render before a later proxy check fails it.
+		if res.Images == nil || res.Class != classOK {
 			continue
 		}
 		for _, k := range append([]string{statsAll}, res.Sets...) {
@@ -54,13 +58,20 @@ func imageStats(results []Result) map[string]*ImageStats {
 				if im.PodSpec {
 					s.PodSpec++
 				}
+				if res.Images.RewriteInfo {
+					switch im.Class {
+					case imgRewritten, imgUnmapped, imgDoubled:
+						s.walkFound++
+					case imgMissed:
+						s.walkMissed++
+					}
+				}
 			}
 		}
 	}
 	for _, s := range out {
-		found := s.ByClass[imgRewritten] + s.ByClass[imgUnmapped] + s.ByClass[imgDoubled]
-		if n := found + s.ByClass[imgMissed]; n > 0 {
-			v := 100 * float64(found) / float64(n)
+		if n := s.walkFound + s.walkMissed; n > 0 {
+			v := 100 * float64(s.walkFound) / float64(n)
 			s.WalkCoverage = &v
 		}
 	}

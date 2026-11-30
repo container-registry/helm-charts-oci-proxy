@@ -103,7 +103,12 @@ func chartImages(rendered []byte, annotations map[string]string, targets []strin
 	if len(targets) == 0 {
 		targets = rewriteTargets(ci.Rewritten)
 	}
-	for _, im := range extractImages(rendered) {
+	imgs, err := extractImages(rendered)
+	if err != nil {
+		ci.RenderError = err.Error()
+		return ci
+	}
+	for _, im := range imgs {
 		im.Class = classifyImage(im.Ref, ci.RewriteInfo, targets, ci.Unmapped)
 		ci.Images = append(ci.Images, im)
 	}
@@ -132,9 +137,13 @@ func rewriteTargets(entries []RewriteEntry) []string {
 
 // extractImages returns the distinct `image:` string values of every rendered
 // document, sorted by reference.
-func extractImages(rendered []byte) []RenderedImage {
+func extractImages(rendered []byte) ([]RenderedImage, error) {
+	docs, err := splitDocs(rendered)
+	if err != nil {
+		return nil, err
+	}
 	byRef := map[string]*RenderedImage{}
-	for _, doc := range splitDocs(rendered) {
+	for _, doc := range docs {
 		var obj map[string]any
 		if err := yaml.Unmarshal(doc, &obj); err != nil || obj == nil {
 			continue
@@ -158,7 +167,7 @@ func extractImages(rendered []byte) []RenderedImage {
 		out = append(out, *im)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
-	return out
+	return out, nil
 }
 
 var containerLists = map[string]bool{"containers": true, "initContainers": true, "ephemeralContainers": true}
@@ -182,12 +191,15 @@ func walkImages(v any, inContainer bool, emit func(string, bool)) {
 	}
 }
 
+// maxRenderedLine bounds one line of rendered output.
+var maxRenderedLine = 64 << 20
+
 // splitDocs splits a multi-document YAML stream at `---` lines.
-func splitDocs(b []byte) [][]byte {
+func splitDocs(b []byte) ([][]byte, error) {
 	var docs [][]byte
 	var cur bytes.Buffer
 	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
+	sc.Buffer(make([]byte, 0, min(1<<20, maxRenderedLine)), maxRenderedLine)
 	for sc.Scan() {
 		line := sc.Text()
 		if t := strings.TrimRight(line, " \t"); t == "---" || strings.HasPrefix(line, "--- ") {
@@ -200,10 +212,13 @@ func splitDocs(b []byte) [][]byte {
 		cur.WriteString(line)
 		cur.WriteByte('\n')
 	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("splitting the rendered output: %w", err)
+	}
 	if cur.Len() > 0 {
 		docs = append(docs, cur.Bytes())
 	}
-	return docs
+	return docs, nil
 }
 
 // classifyImage decides what the proxy did with one rendered image.

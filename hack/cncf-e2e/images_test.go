@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -12,7 +13,11 @@ func TestExtractImages_AllWorkloadKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := map[string]RenderedImage{}
-	for _, im := range extractImages(rendered) {
+	imgs, err := extractImages(rendered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, im := range imgs {
 		got[im.Ref] = im
 	}
 	want := map[string]RenderedImage{
@@ -128,16 +133,20 @@ func TestRewritesImages(t *testing.T) {
 
 func TestImageStats_Coverage(t *testing.T) {
 	res := []Result{
-		{Sets: []string{setPopular}, Images: &ChartImages{RewriteInfo: true, Images: []RenderedImage{
+		{Class: classOK, Sets: []string{setPopular}, Images: &ChartImages{RewriteInfo: true, Images: []RenderedImage{
 			{Class: imgRewritten, PodSpec: true}, {Class: imgUnmapped}, {Class: imgMissed}, {Class: imgDoubled},
 		}}},
-		{Sets: []string{setPopular, setGraduated}, Images: &ChartImages{Images: []RenderedImage{{Class: imgNoInfo}}}},
-		{Sets: []string{setGraduated}, Images: &ChartImages{RenderError: "helm template: boom"}},
-		{Sets: []string{setGraduated}},
+		// Without rewrite info a -mirror-target still classifies images as
+		// rewritten; they are not part of the walk coverage.
+		{Class: classOK, Sets: []string{setPopular, setGraduated}, Images: &ChartImages{Images: []RenderedImage{{Class: imgNoInfo}, {Class: imgRewritten}}}},
+		{Class: classOK, Sets: []string{setGraduated}, Images: &ChartImages{RenderError: "helm template: boom"}},
+		{Class: classOK, Sets: []string{setGraduated}},
+		// Rendered before a later proxy check failed.
+		{Class: classProxyBug, Sets: []string{setGraduated}, Images: &ChartImages{RewriteInfo: true, Images: []RenderedImage{{Class: imgMissed}}}},
 	}
 	s := imageStats(res)
 	all := s[statsAll]
-	if all.Charts != 3 || all.Rendered != 2 || all.RenderFailed != 1 || all.RewriteInfo != 1 || all.Images != 5 || all.PodSpec != 1 {
+	if all.Charts != 3 || all.Rendered != 2 || all.RenderFailed != 1 || all.RewriteInfo != 1 || all.Images != 6 || all.PodSpec != 1 {
 		t.Errorf("all: %+v", all)
 	}
 	if all.WalkCoverage == nil || *all.WalkCoverage != 75 {
@@ -145,5 +154,17 @@ func TestImageStats_Coverage(t *testing.T) {
 	}
 	if g := s[setGraduated]; g.Charts != 2 || g.WalkCoverage != nil || g.coverage() != "n/a (no rewrite info)" {
 		t.Errorf("graduated: %+v coverage %s", g, g.coverage())
+	}
+}
+
+// A line longer than the scanner buffer used to end the stream silently, so
+// the images after it were never counted.
+func TestChartImages_OverlongLineIsARenderError(t *testing.T) {
+	old := maxRenderedLine
+	maxRenderedLine = 64
+	t.Cleanup(func() { maxRenderedLine = old })
+	rendered := []byte("kind: Pod\nspec:\n  containers:\n  - image: a.example.com/x:1\n# " + strings.Repeat("x", 100) + "\n---\nkind: Pod\nspec:\n  containers:\n  - image: b.example.com/y:1\n")
+	if ci := chartImages(rendered, nil, nil); ci.RenderError == "" {
+		t.Errorf("no render error, images %v", ci.Images)
 	}
 }
