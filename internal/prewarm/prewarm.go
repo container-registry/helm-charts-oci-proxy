@@ -5,6 +5,7 @@ package prewarm
 import (
 	"bytes"
 	"context"
+	"errors"
 	"expvar"
 	"fmt"
 	"io"
@@ -107,15 +108,20 @@ func (p *Prewarmer) work(ctx context.Context) {
 				prewarmFailures.Add(1)
 				p.cfg.Log.Printf("warning: pre-warming %s failed: %v", r.To, err)
 			}
-			p.done(r.To)
+			p.done(r.To, err == nil)
 		}
 	}
 }
 
-func (p *Prewarmer) done(key string) {
+// done ends the work on key. Only a warmed key is held back for warmedFor; a
+// failed one is tried again by the next Enqueue that names it.
+func (p *Prewarmer) done(key string, warmed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.pending, key)
+	if !warmed {
+		return
+	}
 	now := time.Now()
 	if len(p.warmed) >= maxWarmed {
 		for k, t := range p.warmed {
@@ -176,19 +182,24 @@ func (p *Prewarmer) warm(ctx context.Context, r images.Rewritten) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, m := range idx.Manifests {
 		if !m.MediaType.IsImage() {
 			continue
 		}
 		child, err := puller.Get(ctx, ref.Context().Digest(m.Digest.String()))
-		if err != nil {
-			return err
+		if err == nil {
+			err = p.blobs(ctx, puller, ref.Context(), child)
 		}
-		if err := p.blobs(ctx, puller, ref.Context(), child); err != nil {
-			return err
+		if err != nil {
+			errs = append(errs, fmt.Errorf("platform %s: %w", m.Digest, err))
+			// Every remaining request would fail the same way.
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // blobs requests the config and layers of an image manifest when blobs are

@@ -30,6 +30,8 @@ type testRegistry struct {
 	backend http.Handler
 	user    string
 	delay   time.Duration
+	// notFound paths are answered 404 and still recorded.
+	notFound map[string]bool
 
 	mu       sync.Mutex
 	reqs     []string
@@ -51,7 +53,11 @@ func (r *testRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.peak = max(r.peak, r.inflight)
 	r.mu.Unlock()
 	time.Sleep(r.delay)
-	r.backend.ServeHTTP(w, req)
+	if r.notFound[req.URL.Path] {
+		w.WriteHeader(http.StatusNotFound)
+	} else {
+		r.backend.ServeHTTP(w, req)
+	}
 	r.mu.Lock()
 	r.inflight--
 	if req.URL.Path != "/v2/" {
@@ -232,6 +238,55 @@ func TestPrewarmConcurrencyAndFailures(t *testing.T) {
 	if peak > 2 {
 		t.Errorf("%d requests at once, want at most 2", peak)
 	}
+}
+
+// A platform that fails must not keep the others of the index from being
+// warmed.
+func TestPrewarmFailingPlatformDoesNotStopTheOthers(t *testing.T) {
+	reg, host := newTestRegistry(t)
+	_, children, blobs := seedImage(t, host+"/proxy/app:v1", 3)
+	reg.notFound = map[string]bool{"/v2/proxy/app/manifests/" + children[0]: true}
+	reg.reset()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := New(ctx, Config{Concurrency: 1, Blobs: true, Log: log.New(io.Discard, "", 0)})
+	failures := prewarmFailures.Value()
+	p.Enqueue([]images.Rewritten{{To: host + "/proxy/app:v1"}})
+	waitFor(t, "the failure", func() bool { return prewarmFailures.Value() == failures+1 })
+	want := []string{"GET /v2/proxy/app/manifests/" + children[1], "GET /v2/proxy/app/manifests/" + children[2]}
+	// seedImage lists two blobs per image: config, then its one layer.
+	for _, b := range blobs[2:] {
+		want = append(want, "GET /v2/proxy/app/blobs/"+b)
+	}
+	waitFor(t, "the other platforms", func() bool { return contains(reg.requests(), want...) })
+}
+
+// A failed reference is not recorded as warmed, so the next Enqueue retries
+// it instead of skipping it for warmedFor.
+func TestPrewarmFailureIsRetried(t *testing.T) {
+	reg, host := newTestRegistry(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := New(ctx, Config{Concurrency: 1, Log: log.New(io.Discard, "", 0)})
+	failures := prewarmFailures.Value()
+	missing := []images.Rewritten{{To: host + "/proxy/missing:v1"}}
+	p.Enqueue(missing)
+	waitFor(t, "the first failure", func() bool { return prewarmFailures.Value() == failures+1 })
+	waitFor(t, "the reference to leave pending", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return !p.pending[missing[0].To]
+	})
+	p.Enqueue(missing)
+	waitFor(t, "the retry", func() bool {
+		n := 0
+		for _, r := range reg.requests() {
+			if r == "GET /v2/proxy/missing/manifests/v1" {
+				n++
+			}
+		}
+		return n == 2
+	})
 }
 
 func TestPrewarmDropsWhenQueueIsFull(t *testing.T) {
