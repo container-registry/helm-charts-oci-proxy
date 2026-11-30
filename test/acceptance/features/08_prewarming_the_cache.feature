@@ -28,7 +28,7 @@ Feature: 8. Pre-warming the cache
       quay-proxy/jetstack/cert-manager-startupapicheck
       quay-proxy/jetstack/cert-manager-webhook
       """
-    And within 180 seconds the repository "jetstack/cert-manager-controller" of the Harbor project "quay-proxy" has an artifact tagged "v1.17.1"
+    And within 10 seconds the repository "jetstack/cert-manager-controller" of the Harbor project "quay-proxy" has an artifact tagged "v1.17.1"
 
   Scenario: The helm pull returns as fast as without pre-warming
     Given Harbor's registry answers every request after 3000 ms

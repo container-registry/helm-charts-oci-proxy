@@ -26,7 +26,7 @@ instead of `ACCEPTANCE_TAGS`. `ACCEPTANCE_KEEP=1` keeps the scratch directories.
 |---|---|
 | none | hermetic; runs everywhere, no network |
 | `@network` | real upstreams, for example cert-manager 1.17.1 from `charts.jetstack.io` (exact line numbers of chapter 6) |
-| `@harbor` | a real Harbor instead of the fake; needs `ACCEPTANCE_HARBOR_URL`, `ACCEPTANCE_HARBOR_ADMIN_USERNAME`, `ACCEPTANCE_HARBOR_ADMIN_PASSWORD`, `ACCEPTANCE_HARBOR_ROBOT_NAME`, `ACCEPTANCE_HARBOR_ROBOT_SECRET` (system robot with `project:list`, `registry:list`, and `repository:pull` on all projects for the pre-warm scenario; any robot name prefix). Steps that arrange state only a fake allows fail with a clear error there. |
+| `@harbor` | a real Harbor instead of the fake; needs `ACCEPTANCE_HARBOR_URL`, `ACCEPTANCE_HARBOR_ADMIN_USERNAME`, `ACCEPTANCE_HARBOR_ADMIN_PASSWORD`, `ACCEPTANCE_HARBOR_ROBOT_NAME`, `ACCEPTANCE_HARBOR_ROBOT_SECRET` (system robot with `project:list`, `registry:list`, and `repository:pull` on all projects for the pre-warm scenario; any robot name prefix). Steps that arrange state only a fake allows fail with a clear error there. After each scenario every project and registry endpoint that did not exist before it is deleted, so the instance must be dedicated to the run; a failed cleanup fails the scenario. |
 
 ## Harness
 

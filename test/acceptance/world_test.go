@@ -66,8 +66,7 @@ func initScenario(sc *godog.ScenarioContext) {
 		if err != nil {
 			fmt.Printf("\n--- proxy log of %q ---\n%s--- end of proxy log ---\n", s.Name, w.proxyLog())
 		}
-		w.tearDown()
-		return ctx, nil
+		return ctx, w.tearDown()
 	})
 	registerProxySteps(sc, w)
 	registerChartSteps(sc, w)
@@ -113,11 +112,14 @@ func (w *world) setUp(s *godog.Scenario) error {
 	return nil
 }
 
-func (w *world) tearDown() {
+// tearDown fails the scenario when a real Harbor cannot be cleaned up, as
+// the next run would count what is left as preexisting.
+func (w *world) tearDown() error {
 	w.stopProxy()
+	var cleanErr error
 	if w.fake == nil && w.harbor != nil && w.harbor.preexisting != nil {
 		if err := w.harbor.cleanUp(); err != nil {
-			fmt.Printf("cleaning up Harbor: %v\n", err)
+			cleanErr = fmt.Errorf("cleaning up Harbor: %w", err)
 		}
 	}
 	if w.harborSrv != nil {
@@ -134,6 +136,7 @@ func (w *world) tearDown() {
 	if os.Getenv("ACCEPTANCE_KEEP") == "" && w.dir != "" {
 		os.RemoveAll(w.dir)
 	}
+	return cleanErr
 }
 
 // expand replaces the placeholders a scenario cannot know in advance.

@@ -47,7 +47,10 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 	sc.Step(`^a Harbor system robot "([^"]*)" with the permissions project:list and registry:list$`, func(name string) error {
 		if w.fake == nil {
 			// The robot name prefix is per instance (ROBOT_NAME_PREFIX, e.g. "bot_").
-			_, base, _ := strings.Cut(name, "$")
+			base := name
+			if _, after, ok := strings.Cut(name, "$"); ok {
+				base = after
+			}
 			if !strings.HasSuffix(w.harbor.robotUser, base) {
 				return fmt.Errorf("ACCEPTANCE_HARBOR_ROBOT_NAME is %q, the scenario expects %q", w.harbor.robotUser, name)
 			}
