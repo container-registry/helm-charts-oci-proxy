@@ -112,8 +112,9 @@ type upstream struct {
 	digest      string
 	size        int64
 	meta        *chart.Metadata
-	// data is the upstream tarball, kept to compare a rewritten chart with.
-	data []byte
+	// file holds the upstream tarball on disk, to compare a rewritten chart
+	// with; kept off the heap, as a check can wait out a retry delay.
+	file string
 	// staleIndexDigest is set when index.yaml lists a digest the tarball does not have.
 	staleIndexDigest bool
 }
@@ -129,6 +130,7 @@ func (k *checker) check(j job) (r Result) {
 		return r
 	}
 	up, class, reason := k.upstreamCheck(j, false)
+	defer up.remove()
 	if up != nil {
 		r.Version = up.cv.Version
 		r.DownloadURL, r.UpstreamDigest, r.UpstreamSize, r.IndexDigest = up.downloadURL, up.digest, up.size, up.cv.Digest
@@ -160,6 +162,7 @@ func (k *checker) check(j job) (r Result) {
 	// A fresh index: the run-wide cached one would miss a version republished
 	// at a new URL, which the proxy already serves.
 	again, class, reason := k.upstreamCheck(j, true)
+	defer again.remove()
 	switch {
 	case class != "":
 		r.Class, r.Reason = classUpstream, "upstream failed on recheck: "+reason
@@ -223,7 +226,7 @@ func (k *checker) upstreamCheck(j job, freshIndex bool) (*upstream, string, stri
 		return up, classUpstream, "tarball: " + err.Error()
 	}
 	sum := sha256.Sum256(data)
-	up.digest, up.size, up.data = "sha256:"+hex.EncodeToString(sum[:]), int64(len(data)), data
+	up.digest, up.size = "sha256:"+hex.EncodeToString(sum[:]), int64(len(data))
 	if want := strings.TrimPrefix(strings.ToLower(cv.Digest), "sha256:"); want != "" && want != hex.EncodeToString(sum[:]) {
 		up.staleIndexDigest = true
 	}
@@ -232,6 +235,17 @@ func (k *checker) upstreamCheck(j job, freshIndex bool) (*upstream, string, stri
 		return up, classUpstream, "invalid chart archive: " + err.Error()
 	}
 	up.meta = ch.Metadata
+	f, err := os.CreateTemp(k.work, "upstream-*.tgz")
+	if err == nil {
+		_, err = f.Write(data)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		up.file = f.Name()
+	}
+	if err != nil {
+		return up, classUpstream, "keeping the tarball on disk: " + err.Error()
+	}
 	return up, "", ""
 }
 
@@ -414,7 +428,11 @@ func (k *checker) helmChecks(r *Result, up *upstream, annotations map[string]str
 	}
 	rewritten := rewritesImages(annotations)
 	if rewritten {
-		if err := sameUnrewrittenFiles(up.data, data); err != nil {
+		upData, err := os.ReadFile(up.file)
+		if err != nil {
+			return ev, fmt.Errorf("upstream tarball: %w", err)
+		}
+		if err := sameUnrewrittenFiles(upData, data); err != nil {
 			ev.Detail = err.Error()
 			return ev, fmt.Errorf("helm pull: rewritten chart differs from the upstream: %w", err)
 		}
@@ -426,7 +444,7 @@ func (k *checker) helmChecks(r *Result, up *upstream, annotations map[string]str
 		if out, err := k.helmTemplate(files[0]); err != nil {
 			r.Images = &ChartImages{RenderError: err.Error(), RewriteInfo: hasRewriteInfo(annotations)}
 			if rewritten {
-				if uerr := k.renderUpstream(dest, up.data); uerr == nil {
+				if _, uerr := k.helmTemplate(up.file); uerr == nil {
 					return &Evidence{Step: "helm-template", Detail: err.Error()}, fmt.Errorf("the rewritten chart does not render, the upstream does: %w", err)
 				}
 			}
@@ -638,15 +656,11 @@ func oneLine(s string, n int) string {
 	return s
 }
 
-// renderUpstream renders the upstream tarball, to tell a render failure of
-// the chart from one the rewrite caused.
-func (k *checker) renderUpstream(dir string, tgz []byte) error {
-	f := filepath.Join(dir, "upstream.tgz")
-	if err := os.WriteFile(f, tgz, 0o600); err != nil {
-		return err
+// remove deletes the upstream tarball kept on disk.
+func (u *upstream) remove() {
+	if u != nil && u.file != "" {
+		os.Remove(u.file)
 	}
-	_, err := k.helmTemplate(f)
-	return err
 }
 
 // rewritableFiles are the only archive entries image rewriting changes.
