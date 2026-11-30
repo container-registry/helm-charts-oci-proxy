@@ -48,8 +48,10 @@ type ImageConfig struct {
 	Source images.Source
 	// Implicit rewrites references without a registry as docker.io.
 	Implicit bool
-	// Prewarm, when set, is handed the rewritten references of every
-	// prepared chart. It must not block.
+	// Prewarm, when set, is handed the rewritten references of a prepared
+	// chart version when they differ from its previous preparation, so a
+	// reference it dropped is offered again only after the result changes.
+	// It must not block.
 	Prewarm interface{ Enqueue([]images.Rewritten) }
 	// Provision, when set, is handed the references without a mapping. It
 	// must not block.

@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"expvar"
 
@@ -60,7 +61,8 @@ const maxImageReports = 16384
 // pre-warm.
 func (m *Manifests) reportChanged(key string, r images.Report) bool {
 	a := imageAnnotations(r)
-	sum := a[AnnotationImagesRewritten] + "\x00" + a[AnnotationImagesUnmapped]
+	// A digest keeps an entry small however many images a chart has.
+	sum := sha256.Sum256([]byte(a[AnnotationImagesRewritten] + "\x00" + a[AnnotationImagesUnmapped]))
 	m.reportsMu.Lock()
 	defer m.reportsMu.Unlock()
 	if m.reports[key] == sum {
