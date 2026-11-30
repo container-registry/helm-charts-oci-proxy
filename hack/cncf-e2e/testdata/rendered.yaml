@@ -1,0 +1,83 @@
+---
+# Source: demo/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo
+---
+# Source: demo/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo
+data:
+  # embedded text is not walked
+  values.yaml: |
+    image: not/walked:1
+---
+# Source: demo/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: init
+          image: "busybox:1.36"
+      containers:
+        - name: controller
+          image: "quay.io/jetstack/cert-manager-controller:v1.16.0"
+          imagePullPolicy: IfNotPresent
+        - name: empty
+          image: ""
+---
+# Source: demo/templates/cronjob.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: demo
+spec:
+  schedule: "0 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          initContainers:
+            - name: wait
+              image: busybox:1.36
+          containers:
+            - name: job
+              image: registry.k8s.io/kubectl:v1.31.0
+---
+# Source: demo/templates/pod.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: demo-debug
+spec:
+  containers: []
+  ephemeralContainers:
+    - name: debug
+      image: docker.io/library/debug:1
+--- 
+# Source: demo/templates/daemonset.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: agent
+spec:
+  template:
+    spec:
+      containers:
+        - name: agent
+          image: ghcr.io/example/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000
+---
+# Source: demo/templates/prometheus.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Prometheus
+metadata:
+  name: demo
+spec:
+  image: quay.io/prometheus/prometheus:v3.0.0

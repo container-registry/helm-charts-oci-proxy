@@ -4,13 +4,16 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	stderrors "errors"
 	"fmt"
 	"io"
 	"net/url"
 	"path"
+	"runtime/debug"
 	"strings"
 
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"sigs.k8s.io/yaml"
@@ -21,15 +24,48 @@ type Logger interface {
 	Printf(format string, v ...interface{})
 }
 
-// rewriteReader yields a chart archive with its dependencies rewritten while
-// the archive it reads from streams in.
+// rewriteValues is images.RewriteValues; tests replace it to inject failures.
+var rewriteValues = images.RewriteValues
+
+// rewritePlan is what a chart archive is rewritten with. The zero plan
+// rewrites nothing.
+type rewritePlan struct {
+	// proxyHost is the host dependency repositories are pointed at.
+	proxyHost string
+	// images rewrites image references when set.
+	images *images.Options
+}
+
+func (p rewritePlan) active() bool { return p.proxyHost != "" || p.images != nil }
+
+// rewriteResult is what a rewrite changed.
+type rewriteResult struct {
+	// replace holds the splices of every rewritten entry by its index in the
+	// archive. It is stored with the layer, so a blob GET applies the same
+	// splices instead of rewriting again, and only the replaced bytes are
+	// held, not the files.
+	replace map[int][]images.Splice
+	// findings are the image references found; appVersions holds the
+	// appVersion of every chart directory, to resolve their tags.
+	findings    []images.Finding
+	appVersions map[string]string
+}
+
+func (r rewriteResult) modified() bool { return len(r.replace) > 0 }
+
+func (r rewriteResult) report() images.Report {
+	return images.Resolve(r.findings, func(dir string) string { return r.appVersions[dir] })
+}
+
+// rewriteReader yields a rewritten chart archive while the archive it reads
+// from streams in.
 type rewriteReader struct {
 	*io.PipeReader
 	src  io.Closer
 	done chan struct{}
-	// modified is valid once Read returned io.EOF.
-	modified bool
-	err      error // valid after Close
+	// res is valid once Read returned io.EOF.
+	res rewriteResult
+	err error // valid after Close
 }
 
 // rewriteError is a failure of the rewrite itself on an archive that was read
@@ -38,10 +74,23 @@ type rewriteError struct{ error }
 
 func (e rewriteError) Unwrap() error { return e.error }
 
+// imageError is a values.yaml whose images cannot be rewritten safely. The
+// chart is then served with its images unchanged.
+type imageError struct{ error }
+
+func (e imageError) Unwrap() error { return e.error }
+
 // failed reports whether the rewrite itself failed. Call it after Close.
 func (r *rewriteReader) failed() bool {
 	var re rewriteError
 	return stderrors.As(r.err, &re)
+}
+
+// imagesFailed reports whether rewriting the images failed. Call it after
+// Close.
+func (r *rewriteReader) imagesFailed() bool {
+	var ie imageError
+	return stderrors.As(r.err, &ie)
 }
 
 // Close stops the rewrite and returns once it no longer reads src, so a
@@ -55,82 +104,264 @@ func (r *rewriteReader) Close() error {
 
 // rewriteStream rewrites the chart archive src as it is read. src is read to
 // its end, so a hash taken while it streams covers every byte.
-func rewriteStream(src io.ReadCloser, proxyHost string, log Logger) *rewriteReader {
+func rewriteStream(ctx context.Context, src io.ReadCloser, plan rewritePlan, log Logger) *rewriteReader {
+	return streamArchive(src, func(dst io.Writer, src io.Reader) (res rewriteResult, err error) {
+		// The rewrite parses untrusted chart content on its own goroutine,
+		// where a panic would end the process. The chart is then served
+		// without the rewrite that panicked.
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("panic rewriting a chart: %v\n%s", r, debug.Stack())
+				err = fmt.Errorf("panic: %v", r)
+				if plan.images != nil {
+					err = imageError{err}
+				} else {
+					err = rewriteError{err}
+				}
+			}
+		}()
+		return rewriteChart(ctx, dst, src, plan, log)
+	})
+}
+
+// replayStream substitutes the entries a preparation rewrote; the bytes equal
+// the preparation's because both are written by copyArchive.
+func replayStream(src io.ReadCloser, replace map[int][]images.Splice) *rewriteReader {
+	return streamArchive(src, func(dst io.Writer, src io.Reader) (_ rewriteResult, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("panic replaying a rewritten chart: %v", r)
+			}
+		}()
+		err = copyArchive(dst, src, func(i int, hd *tar.Header, r io.Reader) (io.Reader, int64, error) {
+			sp, ok := replace[i]
+			if !ok {
+				return nil, 0, nil
+			}
+			size := hd.Size
+			for _, s := range sp {
+				size += int64(len(s.Repl) - s.Len)
+			}
+			return &spliceReader{r: r, sp: sp}, size, nil
+		})
+		return rewriteResult{replace: replace}, err
+	})
+}
+
+func streamArchive(src io.ReadCloser, rewrite func(io.Writer, io.Reader) (rewriteResult, error)) *rewriteReader {
 	pr, pw := io.Pipe()
 	r := &rewriteReader{PipeReader: pr, src: src, done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
-		modified, err := rewriteChart(pw, src, proxyHost, log)
+		res, err := rewrite(pw, src)
 		if err == nil {
 			_, err = io.Copy(io.Discard, src)
 		}
-		r.modified, r.err = modified, err
+		r.res, r.err = res, err
 		pw.CloseWithError(err)
 	}()
 	return r
 }
 
-// rewriteChart copies the chart archive src to dst with the dependency
-// repositories of the chart's own Chart.yaml pointed at proxyHost; a
-// subchart's charts/<x>/Chart.yaml is copied as it is. The copy is always
-// recompressed, which gives the same bytes for the same input; modified
-// reports whether any dependency was rewritten.
-func rewriteChart(dst io.Writer, src io.Reader, proxyHost string, log Logger) (modified bool, err error) {
+// entryEditor returns the content of entry i and its size, or a nil reader
+// to copy the entry from r unread.
+type entryEditor func(i int, hd *tar.Header, r io.Reader) (io.Reader, int64, error)
+
+// copyArchive copies the chart archive src to dst with the entries edit
+// replaces. Entry order and every other header field are kept. The copy is
+// always recompressed, which gives the same bytes for the same input.
+func copyArchive(dst io.Writer, src io.Reader, edit entryEditor) error {
 	zr, err := gzip.NewReader(src)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer zr.Close()
 	tr := tar.NewReader(zr)
 	zw := gzip.NewWriter(dst)
 	tw := tar.NewWriter(zw)
-	for {
+	for i := 0; ; i++ {
 		hd, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return false, err
+			return err
 		}
 		var data io.Reader = tr
-		if _, rel := splitEntry(hd.Name); path.Clean(rel) == "Chart.yaml" {
-			if hd.Size > loader.MaxDecompressedFileSize {
-				return false, fmt.Errorf("Chart.yaml is larger than the maximum file size %d", loader.MaxDecompressedFileSize)
-			}
-			chartYAML, err := io.ReadAll(tr)
-			if err != nil {
-				return false, err
-			}
-			if out, ok := rewriteChartYAML(chartYAML, proxyHost, log); ok {
-				chartYAML, modified = out, true
-				h := *hd
-				h.Size = int64(len(out))
-				hd = &h
-			}
-			data = bytes.NewReader(chartYAML)
+		content, size, err := edit(i, hd, tr)
+		if err != nil {
+			return err
+		}
+		if content != nil {
+			h := *hd
+			h.Size = size
+			hd = &h
+			data = content
 		}
 		if err := tw.WriteHeader(hd); err != nil {
 			// A reader that stopped reading closes the pipe; only a header
 			// archive/tar refuses to write is the rewrite's own failure.
 			if stderrors.Is(err, io.ErrClosedPipe) {
-				return false, err
+				return err
 			}
-			return false, rewriteError{err}
+			return rewriteError{err}
 		}
 		if _, err := io.Copy(tw, data); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if err := tw.Close(); err != nil {
-		return false, err
+		return err
 	}
-	return modified, zw.Close()
+	return zw.Close()
 }
 
-// rewriteChartYAML points the dependency repositories of a Chart.yaml at
+// rewriteChart copies the chart archive src to dst with the dependency
+// repositories of the chart's own Chart.yaml pointed at plan.proxyHost (a
+// subchart's charts/<x>/Chart.yaml keeps its dependencies), and with the image
+// registries of every chart directory's values.yaml and images annotations
+// rewritten by plan.images.
+func rewriteChart(ctx context.Context, dst io.Writer, src io.Reader, plan rewritePlan, log Logger) (rewriteResult, error) {
+	res := rewriteResult{replace: map[int][]images.Splice{}, appVersions: map[string]string{}}
+	err := copyArchive(dst, src, func(i int, hd *tar.Header, r io.Reader) (io.Reader, int64, error) {
+		content, err := rewriteEntry(ctx, &res, i, hd, r, plan, log)
+		if content == nil || err != nil {
+			return nil, 0, err
+		}
+		return bytes.NewReader(content), int64(len(content)), nil
+	})
+	return res, err
+}
+
+// rewriteEntry returns the content of entry i, rewritten when plan applies to
+// it, or nil for an entry it does not read. The splices are recorded in res.
+func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header, r io.Reader, plan rewritePlan, log Logger) ([]byte, error) {
+	top, rel := splitEntry(hd.Name)
+	rel = path.Clean(rel)
+	dir, file := path.Split(rel)
+	dir = path.Clean(dir)
+	chartDir := path.Join(top, dir)
+	switch {
+	case file == "Chart.yaml" && (dir == "." || plan.images != nil && isChartDir(dir)):
+		data, err := readEntry(hd, r)
+		if err != nil {
+			return nil, err
+		}
+		var splices []images.Splice
+		out := data
+		if plan.images != nil {
+			var found []images.Finding
+			var appVersion string
+			splices, found, appVersion = images.RewriteChartYAML(ctx, data, chartDir, *plan.images)
+			res.findings = append(res.findings, found...)
+			res.appVersions[chartDir] = appVersion
+			out = images.Apply(data, splices)
+		}
+		// The dependency rewrite encodes the whole file again, so it
+		// replaces the file; Chart.yaml is small.
+		if dir == "." && plan.proxyHost != "" {
+			if deps, ok := rewriteDependencies(out, plan.proxyHost, log); ok {
+				out = deps
+				splices = []images.Splice{{Off: 0, Len: len(data), Repl: string(deps)}}
+			}
+		}
+		if len(splices) > 0 {
+			res.replace[i] = splices
+		}
+		return out, nil
+	case file == "values.yaml" && plan.images != nil && isChartDir(dir):
+		data, err := readEntry(hd, r)
+		if err != nil {
+			return nil, err
+		}
+		splices, found, err := rewriteValues(ctx, data, chartDir, *plan.images)
+		if err != nil {
+			return nil, imageError{fmt.Errorf("%s: %w", hd.Name, err)}
+		}
+		res.findings = append(res.findings, found...)
+		if len(splices) == 0 {
+			return data, nil
+		}
+		out := images.Apply(data, splices)
+		if int64(len(out)) > loader.MaxDecompressedFileSize {
+			return nil, imageError{fmt.Errorf("%s is larger than the maximum file size %d after rewriting", hd.Name, loader.MaxDecompressedFileSize)}
+		}
+		res.replace[i] = splices
+		return out, nil
+	case plan.images != nil && strings.HasSuffix(file, ".tgz") && path.Base(dir) == "charts" && isChartDir(path.Dir(dir)):
+		res.findings = append(res.findings, images.Finding{Dir: chartDir, Base: hd.Name, Reason: images.ReasonNestedArchive})
+	}
+	return nil, nil
+}
+
+// spliceReader reads an archive entry with splices, sorted by offset,
+// applied while it streams.
+type spliceReader struct {
+	r    io.Reader
+	sp   []images.Splice
+	pos  int    // bytes consumed from r
+	repl string // replacement bytes not yet returned
+}
+
+func (s *spliceReader) Read(p []byte) (int, error) {
+	for {
+		if s.repl != "" {
+			n := copy(p, s.repl)
+			s.repl = s.repl[n:]
+			return n, nil
+		}
+		if len(s.sp) > 0 && s.sp[0].Off == s.pos {
+			sp := s.sp[0]
+			s.sp = s.sp[1:]
+			if _, err := io.CopyN(io.Discard, s.r, int64(sp.Len)); err != nil {
+				return 0, fmt.Errorf("entry ended inside a rewritten range: %w", err)
+			}
+			s.pos += sp.Len
+			s.repl = sp.Repl
+			continue
+		}
+		limit := len(p)
+		if len(s.sp) > 0 {
+			limit = min(limit, s.sp[0].Off-s.pos)
+		}
+		n, err := s.r.Read(p[:limit])
+		s.pos += n
+		if err == io.EOF && len(s.sp) > 0 {
+			err = io.ErrUnexpectedEOF
+		}
+		return n, err
+	}
+}
+
+// isChartDir reports whether dir, relative to the chart's top directory, is
+// the chart itself (".") or a subchart directory: charts/<x>[/charts/<y>...].
+func isChartDir(dir string) bool {
+	if dir == "." {
+		return true
+	}
+	parts := strings.Split(dir, "/")
+	if len(parts)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(parts); i += 2 {
+		if parts[i] != "charts" || parts[i+1] == "" || parts[i+1] == "." || parts[i+1] == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func readEntry(hd *tar.Header, r io.Reader) ([]byte, error) {
+	if hd.Size > loader.MaxDecompressedFileSize {
+		return nil, fmt.Errorf("%s is larger than the maximum file size %d", hd.Name, loader.MaxDecompressedFileSize)
+	}
+	return io.ReadAll(r)
+}
+
+// rewriteDependencies points the dependency repositories of a Chart.yaml at
 // proxyHost and reports false when there is nothing to rewrite. A Chart.yaml
 // that does not parse is left to readChartMetadata, which rejects the chart.
-func rewriteChartYAML(data []byte, proxyHost string, log Logger) ([]byte, bool) {
+func rewriteDependencies(data []byte, proxyHost string, log Logger) ([]byte, bool) {
 	var md chart.Metadata
 	if err := yaml.Unmarshal(data, &md); err != nil {
 		return nil, false

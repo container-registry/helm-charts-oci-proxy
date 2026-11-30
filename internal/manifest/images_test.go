@@ -1,0 +1,328 @@
+package manifest
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+)
+
+// switchableSource is a mapping source whose snapshot a test can replace.
+type switchableSource struct {
+	mu sync.Mutex
+	s  *images.Mapping
+}
+
+func (s *switchableSource) Mapping(context.Context) *images.Mapping {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.s
+}
+
+func (s *switchableSource) set(m map[string]string) {
+	s.mu.Lock()
+	s.s = images.NewMapping(m)
+	s.mu.Unlock()
+}
+
+type recordingSink struct {
+	mu        sync.Mutex
+	rewritten []images.Rewritten
+	unmapped  []images.Unmapped
+}
+
+func (r *recordingSink) Enqueue(e []images.Rewritten) {
+	r.mu.Lock()
+	r.rewritten = append(r.rewritten, e...)
+	r.mu.Unlock()
+}
+
+func (r *recordingSink) Provision(u []images.Unmapped) {
+	r.mu.Lock()
+	r.unmapped = append(r.unmapped, u...)
+	r.mu.Unlock()
+}
+
+// nestedArchive is a subchart stored as charts/<x>.tgz.
+func nestedArchive(t *testing.T) string {
+	return string(tarballOf(t, [][2]string{
+		{"nested/Chart.yaml", "apiVersion: v2\nname: nested\nversion: 0.1.0\n"},
+		{"nested/values.yaml", "image: quay.io/org/nested:3\n"},
+	}))
+}
+
+func imageChart(t *testing.T) []byte {
+	return tarballOf(t, [][2]string{
+		{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\nappVersion: v1.2.3\nannotations:\n  images: |\n    - name: top\n      image: quay.io/org/top:v1.2.3\n"},
+		{"demo/templates/cm.yaml", "kind: ConfigMap\n"},
+		{"demo/charts/sub/values.yaml", "# sub\nimage:\n  registry: quay.io\n  repository: org/sub\n  tag: \"2\"\n"},
+		{"demo/charts/sub/Chart.yaml", "apiVersion: v2\nname: sub\nversion: 0.1.0\n"},
+		{"demo/charts/nested-0.1.0.tgz", nestedArchive(t)},
+		{"demo/values.yaml", "# top\nimage:\n  repository: quay.io/org/top\nother:\n  image: gcr.io/x/y:1\n"},
+	})
+}
+
+func archiveEntries(t *testing.T, tgz []byte) (names []string, files map[string]string) {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(tgz))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = map[string]string{}
+	tr := tar.NewReader(zr)
+	for {
+		hd, err := tr.Next()
+		if err == io.EOF {
+			return names, files
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(tr)
+		names = append(names, hd.Name)
+		files[hd.Name] = string(b)
+	}
+}
+
+func newImageFixture(t *testing.T, tgz []byte) (*streamFixture, *switchableSource, *recordingSink) {
+	f := newStreamFixture(t)
+	f.serve.Store(tgz)
+	src := &switchableSource{}
+	src.set(map[string]string{"quay.io": "harbor.example.com/quay-proxy"})
+	sink := &recordingSink{}
+	f.m.config.Images = &ImageConfig{Source: src, Prewarm: sink, Provision: sink}
+	return f, src, sink
+}
+
+func manifestOf(t *testing.T, body []byte) ocispec.Manifest {
+	t.Helper()
+	var man ocispec.Manifest
+	if err := json.Unmarshal(body, &man); err != nil {
+		t.Fatal(err)
+	}
+	return man
+}
+
+func TestImages_PrepareRewritesAndBlobReplays(t *testing.T) {
+	tgz := imageChart(t)
+	f, src, sink := newImageFixture(t, tgz)
+	before := imagesRewritten.Value()
+	_, body := f.manifest(t, "")
+	man := manifestOf(t, body)
+	d := man.Layers[0].Digest
+	if d == digest.FromBytes(tgz) {
+		t.Fatal("layer is the upstream archive")
+	}
+
+	var rewritten []images.Rewritten
+	if err := json.Unmarshal([]byte(man.Annotations[AnnotationImagesRewritten]), &rewritten); err != nil {
+		t.Fatalf("rewritten annotation: %v: %q", err, man.Annotations[AnnotationImagesRewritten])
+	}
+	want := []images.Rewritten{
+		{From: "quay.io/org/top:v1.2.3", To: "harbor.example.com/quay-proxy/org/top:v1.2.3"},
+		{From: "quay.io/org/sub:2", To: "harbor.example.com/quay-proxy/org/sub:2"},
+	}
+	if len(rewritten) != len(want) || rewritten[0] != want[0] || rewritten[1] != want[1] {
+		t.Errorf("rewritten %+v, want %+v", rewritten, want)
+	}
+	var unmapped []images.Unmapped
+	_ = json.Unmarshal([]byte(man.Annotations[AnnotationImagesUnmapped]), &unmapped)
+	if len(unmapped) != 2 || unmapped[0] != (images.Unmapped{From: "demo/charts/nested-0.1.0.tgz", Reason: images.ReasonNestedArchive}) ||
+		unmapped[1] != (images.Unmapped{From: "gcr.io/x/y:1", Reason: images.ReasonNoMapping}) {
+		t.Errorf("unmapped %+v", unmapped)
+	}
+	if !strings.Contains(man.Annotations["images"], "harbor.example.com/quay-proxy/org/top:v1.2.3") {
+		t.Errorf("images annotation %q", man.Annotations["images"])
+	}
+	if got := imagesRewritten.Value() - before; got != 2 {
+		t.Errorf("images_rewritten grew by %d, want 2", got)
+	}
+	if len(sink.rewritten) != 2 || len(sink.unmapped) != 2 {
+		t.Errorf("prewarm %v, provision %v", sink.rewritten, sink.unmapped)
+	}
+
+	// The mapping changes after the manifest was served; the blob still
+	// carries the bytes of the first preparation.
+	src.set(map[string]string{"quay.io": "other.example.com/q"})
+	layer := readLayer(t, f, d)
+	if digest.FromBytes(layer) != d {
+		t.Fatal("replayed layer does not match its digest")
+	}
+	names, files := archiveEntries(t, layer)
+	upNames, upFiles := archiveEntries(t, tgz)
+	if strings.Join(names, ",") != strings.Join(upNames, ",") {
+		t.Errorf("entry order changed: %v", names)
+	}
+	if files["demo/values.yaml"] != "# top\nimage:\n  repository: harbor.example.com/quay-proxy/org/top\nother:\n  image: gcr.io/x/y:1\n" {
+		t.Errorf("values.yaml %q", files["demo/values.yaml"])
+	}
+	if files["demo/charts/sub/values.yaml"] != "# sub\nimage:\n  registry: harbor.example.com/quay-proxy\n  repository: org/sub\n  tag: \"2\"\n" {
+		t.Errorf("sub values.yaml %q", files["demo/charts/sub/values.yaml"])
+	}
+	for _, n := range []string{"demo/charts/nested-0.1.0.tgz", "demo/templates/cm.yaml", "demo/charts/sub/Chart.yaml"} {
+		if files[n] != upFiles[n] {
+			t.Errorf("%s changed", n)
+		}
+	}
+}
+
+func TestImages_NothingRewrittenServesUpstreamBytes(t *testing.T) {
+	tgz := imageChart(t)
+	f, src, _ := newImageFixture(t, tgz)
+	src.set(map[string]string{"docker.io": "harbor.example.com/dh"})
+	_, body := f.manifest(t, "")
+	man := manifestOf(t, body)
+	if man.Layers[0].Digest != digest.FromBytes(tgz) {
+		t.Fatal("layer is not the upstream archive")
+	}
+	if _, ok := man.Annotations[AnnotationImagesRewritten]; ok {
+		t.Error("rewritten annotation on a chart with nothing rewritten")
+	}
+	if !bytes.Equal(readLayer(t, f, man.Layers[0].Digest), tgz) {
+		t.Fatal("layer bytes differ from upstream")
+	}
+}
+
+func TestImages_FailureServesImagesUnchanged(t *testing.T) {
+	tgz := tarballOf(t, [][2]string{
+		{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
+		{"demo/values.yaml", "image:\n  repository: quay.io/a/b\n  repository: quay.io/a/c\n"},
+	})
+	f, _, _ := newImageFixture(t, tgz)
+	before := imageRewriteFailures.Value()
+	_, body := f.manifest(t, "")
+	man := manifestOf(t, body)
+	if man.Layers[0].Digest != digest.FromBytes(tgz) {
+		t.Fatal("layer is not the upstream archive")
+	}
+	if _, ok := man.Annotations[AnnotationImagesUnmapped]; ok {
+		t.Error("annotation on a chart whose rewrite failed")
+	}
+	if got := imageRewriteFailures.Value() - before; got != 1 {
+		t.Errorf("image_rewrite_failures grew by %d, want 1", got)
+	}
+}
+
+func TestImages_WithDependencyRewrite(t *testing.T) {
+	tgz := tarballOf(t, [][2]string{
+		{"demo/Chart.yaml", chartWithDependency("demo", "https://top.example.com/charts")},
+		{"demo/values.yaml", "image: quay.io/a/b:1\n"},
+	})
+	f, _, _ := newImageFixture(t, tgz)
+	f.m.config.RewriteDependencies, f.m.config.ProxyHost = true, "proxy.example.com"
+	_, body := f.manifest(t, "")
+	d := manifestOf(t, body).Layers[0].Digest
+	layer := readLayer(t, f, d)
+	_, files := archiveEntries(t, layer)
+	if !strings.Contains(files["demo/Chart.yaml"], "oci://proxy.example.com/top.example.com/charts") {
+		t.Errorf("Chart.yaml %q", files["demo/Chart.yaml"])
+	}
+	if files["demo/values.yaml"] != "image: harbor.example.com/quay-proxy/a/b:1\n" {
+		t.Errorf("values.yaml %q", files["demo/values.yaml"])
+	}
+}
+
+func TestIsChartDir(t *testing.T) {
+	for dir, want := range map[string]bool{
+		".": true, "charts/sub": true, "charts/sub/charts/x": true,
+		"charts": false, "templates": false, "charts/sub/templates": false, "files/charts/x": false,
+	} {
+		if got := isChartDir(dir); got != want {
+			t.Errorf("isChartDir(%q) = %v", dir, got)
+		}
+	}
+}
+
+// A version is prepared again once MANIFEST_CACHE_TTL passed, so a mapping
+// change reaches it after at most IMAGE_MAPPING_TTL plus MANIFEST_CACHE_TTL.
+// The manifest digest served before keeps resolving until cleanup.
+func TestExpiredVersionIsPreparedAgain(t *testing.T) {
+	f := newStreamFixture(t)
+	f.m.config.CacheTTL = 20 * time.Millisecond
+	first, _ := f.manifest(t, "")
+	if n := f.downloads.Load(); n != 1 {
+		t.Fatalf("%d downloads, want 1", n)
+	}
+	f.manifest(t, "")
+	if n := f.downloads.Load(); n != 1 {
+		t.Fatalf("%d downloads within the TTL, want 1", n)
+	}
+	time.Sleep(30 * time.Millisecond)
+	f.manifest(t, "")
+	if n := f.downloads.Load(); n != 2 {
+		t.Fatalf("%d downloads after the TTL, want 2", n)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v2/"+f.repo+"/manifests/"+first, nil)
+	if err := f.m.Handle(rec, req); err != nil {
+		t.Fatalf("manifest by digest after expiry: %v", err)
+	}
+	if n := f.downloads.Load(); n != 2 {
+		t.Errorf("a digest lookup prepared again: %d downloads", n)
+	}
+}
+
+// A panic while rewriting untrusted chart content must not take the process
+// down: the chart is served with its images unchanged and counted.
+func TestImages_PanicServesImagesUnchanged(t *testing.T) {
+	orig := rewriteValues
+	rewriteValues = func(context.Context, []byte, string, images.Options) ([]images.Splice, []images.Finding, error) {
+		panic("boom")
+	}
+	t.Cleanup(func() { rewriteValues = orig })
+	tgz := imageChart(t)
+	f, _, _ := newImageFixture(t, tgz)
+	before := imageRewriteFailures.Value()
+	_, body := f.manifest(t, "")
+	if d := manifestOf(t, body).Layers[0].Digest; d != digest.FromBytes(tgz) {
+		t.Fatalf("layer %s, want the upstream archive", d)
+	}
+	if got := imageRewriteFailures.Value() - before; got != 1 {
+		t.Errorf("image_rewrite_failures grew by %d, want 1", got)
+	}
+}
+
+// Preparing a version again after MANIFEST_CACHE_TTL with the same result
+// must not log, count or pre-warm its images again.
+func TestImages_UnchangedReportIsHandledOnce(t *testing.T) {
+	f, src, sink := newImageFixture(t, imageChart(t))
+	f.m.config.CacheTTL = 20 * time.Millisecond
+	before := imagesRewritten.Value()
+	f.manifest(t, "")
+	time.Sleep(30 * time.Millisecond)
+	f.manifest(t, "")
+	if n := f.downloads.Load(); n != 2 {
+		t.Fatalf("%d preparations, want 2", n)
+	}
+	sink.mu.Lock()
+	rw, um := len(sink.rewritten), len(sink.unmapped)
+	sink.mu.Unlock()
+	if rw != 2 || imagesRewritten.Value()-before != 2 {
+		t.Errorf("handled twice: prewarm %d, images_rewritten +%d", rw, imagesRewritten.Value()-before)
+	}
+	// Provisioning spaces its own retries, so it sees every preparation.
+	if um != 4 {
+		t.Errorf("provision saw %d unmapped, want 4", um)
+	}
+	// A changed result is handled again.
+	src.set(map[string]string{"quay.io": "other.example.com/q"})
+	time.Sleep(30 * time.Millisecond)
+	f.manifest(t, "")
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.rewritten) != 4 {
+		t.Errorf("changed mapping not handled: prewarm %d", len(sink.rewritten))
+	}
+}

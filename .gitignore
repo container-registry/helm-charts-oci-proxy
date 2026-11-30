@@ -22,3 +22,4 @@ go.work
 .env
 .secrets
 cncf-e2e-out/
+popular-e2e-out/

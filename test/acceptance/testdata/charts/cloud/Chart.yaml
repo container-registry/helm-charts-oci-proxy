@@ -1,0 +1,4 @@
+apiVersion: v2
+name: cloud
+version: 0.1.0
+description: Images on Amazon ECR and Azure Container Registry, which auto-provisioning skips.

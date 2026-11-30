@@ -1,0 +1,133 @@
+package harbor
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
+)
+
+func unmappedHosts(hosts ...string) []images.Unmapped {
+	var u []images.Unmapped
+	for _, h := range hosts {
+		u = append(u, images.Unmapped{From: h + "/x:1", Reason: images.ReasonNoMapping, Host: h})
+	}
+	return u
+}
+
+var privateHosts = []string{"169.254.169.254", "10.0.0.1:2375", "127.0.0.1", "[::1]:5000", "localhost:5000", "registry", "svc.cluster.localhost", "8.8.8.8"}
+
+// Hosts come from chart values anyone can publish; creating endpoints for
+// them would let a chart make Harbor connect to internal addresses.
+func TestProvisionerRefusesPrivateHosts(t *testing.T) {
+	f, c := newFake(t)
+	lg := &lineLog{}
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"*"}}, lg)
+	p.Provision(unmappedHosts(privateHosts...))
+	time.Sleep(300 * time.Millisecond)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.posts) != 0 {
+		t.Errorf("created %v", f.posts)
+	}
+}
+
+// a.b, a-b and a:b share the slug a-b. A 409 for a name that belongs to
+// another upstream is not success.
+func TestEnsureProxyCacheSlugCollision(t *testing.T) {
+	f, c := newFake(t)
+	if err := c.EnsureProxyCache(t.Context(), "a-b.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.EnsureProxyCache(t.Context(), "a.b.example.com"); err == nil {
+		t.Errorf("a.b.example.com accepted the endpoint of a-b.example.com: %v", f.registries)
+	}
+	// A project of the same name on another endpoint is not success either.
+	f.mu.Lock()
+	f.registries = append(f.registries, map[string]any{"id": 99, "name": "auto-c-example-com", "url": "https://c.example.com"})
+	f.projects = append(f.projects, map[string]any{"project_id": 98, "name": "proxy-c-example-com", "registry_id": 1})
+	f.mu.Unlock()
+	if err := c.EnsureProxyCache(t.Context(), "c.example.com"); err == nil {
+		t.Error("project proxy-c-example-com on another endpoint accepted")
+	}
+}
+
+func posts(f *fakeAPI) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.posts...)
+}
+
+func waitPosts(t *testing.T, f *fakeAPI, n int) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(posts(f)) < n && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	return posts(f)
+}
+
+func TestProvisionerAllowPrivate(t *testing.T) {
+	f, c := newFake(t)
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"*"}, AllowPrivate: true}, &lineLog{})
+	p.Provision(unmappedHosts("10.0.0.1:5000"))
+	if got := waitPosts(t, f, 2); len(got) != 2 {
+		t.Errorf("posts %v", got)
+	}
+}
+
+func TestProvisionerAllowlist(t *testing.T) {
+	f, c := newFake(t)
+	lg := &lineLog{}
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"quay.io", "*.gcr.io"}}, lg)
+	p.Provision(unmappedHosts("quay.io", "eu.gcr.io", "evil.example.com", "gcr.io"))
+	got := waitPosts(t, f, 4)
+	time.Sleep(100 * time.Millisecond)
+	got = posts(f)
+	all := strings.Join(got, "\n")
+	if len(got) != 4 || !strings.Contains(all, "auto-quay-io") || !strings.Contains(all, "auto-eu-gcr-io") {
+		t.Errorf("posts %v", got)
+	}
+	logs := lg.String()
+	for _, h := range []string{"evil.example.com", "gcr.io: not matched"} {
+		if !strings.Contains(logs, h) {
+			t.Errorf("log does not name %s:\n%s", h, logs)
+		}
+	}
+}
+
+// Every distinct host of every chart used to get its own goroutine and stay
+// in the attempts map forever.
+func TestProvisionerIsBounded(t *testing.T) {
+	_, c := newFake(t)
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"*"}}, &lineLog{})
+	before := runtime.NumGoroutine()
+	var hosts []string
+	for i := range 5000 {
+		hosts = append(hosts, fmt.Sprintf("r%d.example.com", i))
+	}
+	p.Provision(unmappedHosts(hosts...))
+	if g := runtime.NumGoroutine() - before; g > 50 {
+		t.Errorf("%d goroutines started", g)
+	}
+	p.mu.Lock()
+	n := len(p.attempts)
+	p.mu.Unlock()
+	if n > maxTracked {
+		t.Errorf("%d hosts tracked, want at most %d", n, maxTracked)
+	}
+}
+
+func TestParseHostPatterns(t *testing.T) {
+	if got, err := ParseHostPatterns(" quay.io, *.GCR.io ,"); err != nil || strings.Join(got, ",") != "quay.io,*.gcr.io" {
+		t.Errorf("%v %v", got, err)
+	}
+	for _, bad := range []string{"[", "quay.io/x", "a b"} {
+		if _, err := ParseHostPatterns(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

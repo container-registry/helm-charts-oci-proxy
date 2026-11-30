@@ -195,3 +195,39 @@ tests:
             name: data
             persistentVolumeClaim:
               claimName: my-existing-pvc
+
+  #
+  # extraEnv — rendered verbatim after app.env_vars
+  #
+  - it: should render extraEnv entries with valueFrom after app.env_vars
+    set:
+      app.env_vars:
+        REWRITE_IMAGES: true
+        HARBOR_URL: https://harbor.example.com
+      extraEnv:
+        - name: HARBOR_USERNAME
+          valueFrom:
+            secretKeyRef: {name: chartproxy-harbor, key: username}
+        - name: HARBOR_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: chartproxy-harbor, key: password}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: REWRITE_IMAGES
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HARBOR_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: chartproxy-harbor, key: password}
+
+  - it: should render no extra entries by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HARBOR_PASSWORD
+          any: true

@@ -1,0 +1,4 @@
+apiVersion: v2
+name: multi
+version: 0.1.0
+description: One image per auto-provisioning registry type.

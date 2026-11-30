@@ -1,0 +1,135 @@
+package images
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"helm.sh/helm/v3/pkg/chart"
+	"sigs.k8s.io/yaml"
+)
+
+const valkeyChartYAML = `annotations:
+  category: Database
+  images: |
+    - name: kubectl
+      image: docker.io/bitnami/kubectl:1.32.0-debian-12-r0
+    - name: valkey
+      image: docker.io/bitnami/valkey:8.0.2-debian-12-r0
+    - name: other
+      image: gcr.io/x/y:1
+  licenses: Apache-2.0
+apiVersion: v2
+appVersion: 8.0.2
+name: valkey
+version: 2.2.3
+`
+
+func TestRewriteChartYAMLImagesAnnotation(t *testing.T) {
+	splices, findings, appVersion := RewriteChartYAML(t.Context(), []byte(valkeyChartYAML), "valkey", Options{Mapping: testMapping})
+	out := Apply([]byte(valkeyChartYAML), splices)
+	if appVersion != "8.0.2" {
+		t.Errorf("appVersion %q", appVersion)
+	}
+	want := strings.NewReplacer(
+		"image: docker.io/bitnami/kubectl", "image: harbor.example.com/dockerhub-proxy/bitnami/kubectl",
+		"image: docker.io/bitnami/valkey", "image: harbor.example.com/dockerhub-proxy/bitnami/valkey",
+	).Replace(valkeyChartYAML)
+	if string(out) != want {
+		t.Fatalf("Chart.yaml:\n%s\nwant:\n%s", out, want)
+	}
+	var md chart.Metadata
+	if err := yaml.Unmarshal(out, &md); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(md.Annotations["images"], "image: harbor.example.com/dockerhub-proxy/bitnami/valkey:8.0.2-debian-12-r0\n") {
+		t.Errorf("parsed annotation: %q", md.Annotations["images"])
+	}
+	rep := Resolve(findings, func(string) string { return "" })
+	if len(rep.Rewritten) != 2 || len(rep.Unmapped) != 1 || rep.Unmapped[0].Reason != ReasonNoMapping {
+		t.Errorf("report %+v", rep)
+	}
+}
+
+func TestRewriteChartYAMLArtifactHubAndQuoted(t *testing.T) {
+	in := "name: a\nversion: 0.1.0\nannotations:\n  artifacthub.io/images: |-\n      - name: nginx\n        image: \"docker.io/bitnami/nginx:1\"\n" +
+		"  images: '[{name: x, image: quay.io/x/y:1}]'\n"
+	splices, findings, _ := RewriteChartYAML(t.Context(), []byte(in), "a", Options{Mapping: testMapping})
+	out := Apply([]byte(in), splices)
+	want := "name: a\nversion: 0.1.0\nannotations:\n  artifacthub.io/images: |-\n      - name: nginx\n        image: \"harbor.example.com/dockerhub-proxy/bitnami/nginx:1\"\n" +
+		"  images: '[{name: x, image: harbor.example.com/quay-proxy/x/y:1}]'\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+	if len(findings) != 2 {
+		t.Errorf("findings %+v", findings)
+	}
+}
+
+func TestRewriteChartYAMLFoldedIsSkipped(t *testing.T) {
+	in := "name: a\nannotations:\n  images: >\n    - name: x\n\n      image: quay.io/x/y:1\n"
+	out, findings, _ := RewriteChartYAML(t.Context(), []byte(in), "a", Options{Mapping: testMapping})
+	if out != nil {
+		t.Fatalf("folded annotation rewritten: %+v", out)
+	}
+	rep := Resolve(findings, func(string) string { return "" })
+	if len(rep.Unmapped) != 1 || rep.Unmapped[0].Reason != ReasonBlockScalar {
+		t.Errorf("report %+v", rep)
+	}
+}
+
+func TestRewriteChartYAMLWithoutAnnotation(t *testing.T) {
+	out, findings, appVersion := RewriteChartYAML(t.Context(), []byte("name: a\nappVersion: v1.17.1\n"), "a", Options{Mapping: testMapping})
+	if out != nil || findings != nil || appVersion != "v1.17.1" {
+		t.Errorf("got %+v %v %q", out, findings, appVersion)
+	}
+	if out, _, _ := RewriteChartYAML(t.Context(), []byte("a: [\n"), "a", Options{Mapping: testMapping}); out != nil {
+		t.Error("broken Chart.yaml rewritten")
+	}
+}
+
+func TestParseMirrors(t *testing.T) {
+	s, err := ParseMirrors("docker.io=harbor.example.com/dockerhub-proxy, quay.io=harbor.example.com:8443/a/b,localhost:5000=m.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tg, ok := s.Lookup("registry-1.docker.io"); !ok || tg != "harbor.example.com/dockerhub-proxy" {
+		t.Errorf("docker.io: %+v %v", tg, ok)
+	}
+	if tg, _ := s.Lookup("quay.io"); tg != "harbor.example.com:8443/a/b" {
+		t.Errorf("quay.io: %+v", tg)
+	}
+	for _, bad := range []string{
+		"https://quay.io=harbor.example.com/quay-proxy",
+		"quay.io/jetstack=harbor.example.com/quay-proxy",
+		"quay.io=https://harbor.example.com/quay-proxy",
+		"quay.io=harbor.example.com:99999/quay-proxy",
+		"quay.io=",
+		"quay.io",
+		"quay.io=harbor.example.com/Upper",
+		"quay.io=a.example.com,quay.io=b.example.com",
+	} {
+		if _, err := ParseMirrors(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	_, err = ParseMirrors("https://quay.io=harbor.example.com/a,ghcr.io=https://harbor.example.com/b")
+	if err == nil || !strings.Contains(err.Error(), "https://quay.io") || !strings.Contains(err.Error(), "https://harbor.example.com/b") {
+		t.Errorf("every invalid entry must be reported: %v", err)
+	}
+}
+
+func TestMergedStaticWins(t *testing.T) {
+	static := NewMapping(map[string]string{"quay.io": "mirror.example.com/static-quay"})
+	harbor := NewMapping(map[string]string{"quay.io": "harbor.example.com/quay-proxy", "hub.docker.com": "harbor.example.com/dh"})
+	s := Merged{Static{static}, Static{harbor}}.Mapping(t.Context())
+	if tg, _ := s.Lookup("quay.io"); tg != "mirror.example.com/static-quay" {
+		t.Errorf("quay.io %+v", tg)
+	}
+	if tg, ok := s.Lookup("docker.io"); !ok || tg != "harbor.example.com/dh" {
+		t.Errorf("docker.io %+v", tg)
+	}
+	if !slices.Equal([]string{"docker.io"}, []string{CanonicalHost("Index.Docker.IO")}) {
+		t.Error("CanonicalHost")
+	}
+}

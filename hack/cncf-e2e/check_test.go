@@ -41,3 +41,11 @@ func TestValidTarget(t *testing.T) {
 		}
 	}
 }
+
+// helm rejects an OCI reference with uppercase letters; Artifact Hub lists
+// https://SonarSource.github.io/helm-chart-sonarqube.
+func TestRepoPath_LowercasesHost(t *testing.T) {
+	if got := repoPath("https://SonarSource.github.io/helm-chart-sonarqube/"); got != "sonarsource.github.io/helm-chart-sonarqube" {
+		t.Errorf("repoPath = %q", got)
+	}
+}

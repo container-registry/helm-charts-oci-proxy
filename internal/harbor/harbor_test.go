@@ -1,0 +1,274 @@
+package harbor
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
+)
+
+// fakeAPI serves paged /projects and /registries, caps page_size at 100 like
+// Harbor, and accepts POSTs with 409 on duplicate names.
+type fakeAPI struct {
+	mu         sync.Mutex
+	projects   []map[string]any
+	registries []map[string]any
+	down       atomic.Bool
+	gets       atomic.Int32
+	posts      []string
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if f.down.Load() {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+		return
+	}
+	if u, p, ok := r.BasicAuth(); !ok || u != "robot$x" || p != "secret" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var items *[]map[string]any
+	switch r.URL.Path {
+	case "/api/v2.0/projects":
+		items = &f.projects
+	case "/api/v2.0/registries":
+		items = &f.registries
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodPost {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		b, _ := json.Marshal(body)
+		f.posts = append(f.posts, r.URL.Path+" "+string(b))
+		name := fmt.Sprint(body["name"])
+		if r.URL.Path == "/api/v2.0/projects" {
+			name = fmt.Sprint(body["project_name"])
+		}
+		for _, it := range *items {
+			if it["name"] == name {
+				http.Error(w, "exists", http.StatusConflict)
+				return
+			}
+		}
+		body["name"] = name
+		body["id"] = len(*items) + 1
+		body["project_id"] = len(*items) + 1
+		*items = append(*items, body)
+		w.WriteHeader(http.StatusCreated)
+		return
+	}
+	f.gets.Add(1)
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	size, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+	if page < 1 || size < 1 || size > 100 {
+		http.Error(w, "bad page", http.StatusUnprocessableEntity)
+		return
+	}
+	var all []map[string]any
+	q := strings.TrimPrefix(r.URL.Query().Get("q"), "name=")
+	for _, it := range *items {
+		if q == "" || it["name"] == q {
+			all = append(all, it)
+		}
+	}
+	start, end := min((page-1)*size, len(all)), min(page*size, len(all))
+	_ = json.NewEncoder(w).Encode(append([]map[string]any{}, all[start:end]...))
+}
+
+func newFake(t *testing.T) (*fakeAPI, *Client) {
+	f := &fakeAPI{}
+	srv := httptest.NewTLSServer(f)
+	t.Cleanup(srv.Close)
+	c, err := NewClient(srv.URL, "robot$x", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.http = srv.Client()
+	return f, c
+}
+
+func (f *fakeAPI) addProxy(project string, projectID, regID int, upstream string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.registries = append(f.registries, map[string]any{"id": regID, "name": "r" + strconv.Itoa(regID), "url": upstream})
+	f.projects = append(f.projects, map[string]any{"project_id": projectID, "name": project, "registry_id": regID})
+}
+
+func TestProxyCachesAcrossPagesWithFolding(t *testing.T) {
+	f, c := newFake(t)
+	for i := range 150 {
+		f.projects = append(f.projects, map[string]any{"project_id": 1000 + i, "name": fmt.Sprintf("p%d", i)})
+		f.registries = append(f.registries, map[string]any{"id": 1000 + i, "url": fmt.Sprintf("https://r%d.example.com", i)})
+	}
+	f.addProxy("quay-proxy", 5000, 5000, "https://quay.io")
+	f.addProxy("dockerhub-proxy", 5001, 5001, "https://hub.docker.com")
+	f.addProxy("quay-newer", 5002, 5002, "https://quay.io/")
+	m, err := c.ProxyCaches(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := c.Host()
+	want := map[string]string{"quay.io": host + "/quay-proxy", "docker.io": host + "/dockerhub-proxy"}
+	if fmt.Sprint(m) != fmt.Sprint(want) {
+		t.Errorf("mapping %v, want %v", m, want)
+	}
+}
+
+func TestSourceTTLAndLastGood(t *testing.T) {
+	f, c := newFake(t)
+	f.addProxy("quay-proxy", 2, 1, "https://quay.io")
+	s := NewSource(c, 50*time.Millisecond, log.New(io.Discard, "", 0))
+	lookup := func() (string, bool) {
+		return s.Mapping(t.Context()).Lookup("quay.io")
+	}
+	if p, ok := lookup(); !ok || !strings.HasSuffix(p, "/quay-proxy") {
+		t.Fatalf("first read: %s %v", p, ok)
+	}
+	gets := f.gets.Load()
+	lookup()
+	if f.gets.Load() != gets {
+		t.Error("read Harbor again within the TTL")
+	}
+	f.down.Store(true)
+	before := mappingErrors.Value()
+	time.Sleep(60 * time.Millisecond)
+	if p, ok := lookup(); !ok || !strings.HasSuffix(p, "/quay-proxy") {
+		t.Errorf("Harbor down: want the last good mapping, got %s %v", p, ok)
+	}
+	if mappingErrors.Value() != before+1 {
+		t.Errorf("harbor_mapping_errors %d, want %d", mappingErrors.Value(), before+1)
+	}
+	lookup()
+	if mappingErrors.Value() != before+1 {
+		t.Error("a failed read was retried within the TTL")
+	}
+	f.down.Store(false)
+	f.mu.Lock()
+	f.projects = nil
+	f.mu.Unlock()
+	time.Sleep(60 * time.Millisecond)
+	if _, ok := lookup(); ok {
+		t.Error("deleted project still mapped after the TTL")
+	}
+}
+
+func TestSourceDownFromTheStart(t *testing.T) {
+	f, c := newFake(t)
+	f.down.Store(true)
+	s := NewSource(c, time.Minute, log.New(io.Discard, "", 0))
+	if s.Mapping(t.Context()).Len() != 0 {
+		t.Error("mapping without a successful read")
+	}
+}
+
+func TestSourceConcurrentReadsShareOneFetch(t *testing.T) {
+	f, c := newFake(t)
+	f.addProxy("quay-proxy", 2, 1, "https://quay.io")
+	s := NewSource(c, time.Minute, log.New(io.Discard, "", 0))
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.Mapping(t.Context()) }()
+	}
+	wg.Wait()
+	if got := f.gets.Load(); got != 2 {
+		t.Errorf("%d list requests, want 2 (projects and registries once)", got)
+	}
+}
+
+func TestEnsureProxyCacheIdempotent(t *testing.T) {
+	f, c := newFake(t)
+	for range 2 {
+		if err := c.EnsureProxyCache(t.Context(), "registry.example.com:5000"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.registries) != 1 || len(f.projects) != 1 {
+		t.Fatalf("registries %v projects %v", f.registries, f.projects)
+	}
+	r, p := f.registries[0], f.projects[0]
+	if r["name"] != "auto-registry-example-com-5000" || r["type"] != "docker-registry" || r["url"] != "https://registry.example.com:5000" {
+		t.Errorf("registry %v", r)
+	}
+	md, _ := p["metadata"].(map[string]any)
+	if p["name"] != "proxy-registry-example-com-5000" || fmt.Sprint(p["registry_id"]) != fmt.Sprint(r["id"]) ||
+		md["public"] != "false" || md["max_upstream_conn"] != "-1" {
+		t.Errorf("project %v", p)
+	}
+	for host, typ := range map[string]string{"docker.io": "docker-hub", "ghcr.io": "github-ghcr", "gcr.io": "google-gcr", "quay.io": "docker-registry"} {
+		if got, _ := endpoint(host); got != typ {
+			t.Errorf("%s: type %s, want %s", host, got, typ)
+		}
+	}
+}
+
+type lineLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *lineLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
+}
+
+func (l *lineLog) Printf(f string, v ...any) {
+	l.mu.Lock()
+	l.lines = append(l.lines, fmt.Sprintf(f, v...))
+	l.mu.Unlock()
+}
+
+func TestProvisionerSkipsCloudRegistriesAndDedups(t *testing.T) {
+	f, c := newFake(t)
+	lg := &lineLog{}
+	p := NewProvisioner(t.Context(), c, NewSource(c, time.Minute, lg), ProvisionConfig{Allow: []string{"*"}}, lg)
+	p.Provision([]images.Unmapped{
+		{From: "123456789012.dkr.ecr.eu-central-1.amazonaws.com/app:1", Reason: images.ReasonNoMapping, Host: "123456789012.dkr.ecr.eu-central-1.amazonaws.com"},
+		{From: "example.azurecr.io/app:1", Reason: images.ReasonNoMapping, Host: "example.azurecr.io"},
+		{From: "quay.io/a:1", Reason: images.ReasonNoMapping, Host: "quay.io"},
+		{From: "quay.io/b:1", Reason: images.ReasonNoMapping, Host: "quay.io"},
+		{From: "nginx:1", Reason: images.ReasonImplicitDisabled, Host: "docker.io"},
+	})
+	got := waitPosts(t, f, 2)
+	time.Sleep(100 * time.Millisecond)
+	if got = posts(f); len(got) != 2 || !strings.Contains(got[0], "auto-quay-io") || !strings.Contains(got[1], "proxy-quay-io") {
+		t.Errorf("posts %v", got)
+	}
+	all := lg.String()
+	for _, h := range []string{"123456789012.dkr.ecr.eu-central-1.amazonaws.com", "example.azurecr.io"} {
+		if !strings.Contains(all, h) {
+			t.Errorf("log does not name %s:\n%s", h, all)
+		}
+	}
+	if strings.Contains(strings.ToLower(all), "error") {
+		t.Errorf("log has an error:\n%s", all)
+	}
+}
+
+func TestParseURL(t *testing.T) {
+	for _, ok := range []string{"https://harbor.example.com", "http://harbor.example.com:8080/"} {
+		if _, err := ParseURL(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"harbor.example.com", "ftp://h.example.com", "https://h.example.com/path", "https://u:p@h.example.com", "https://h.example.com?x=1"} {
+		if _, err := ParseURL(bad); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

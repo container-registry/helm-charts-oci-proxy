@@ -65,6 +65,9 @@ type Result struct {
 	FirstFailure   string    `json:"first_failure,omitempty"`
 	Evidence       *Evidence `json:"evidence,omitempty"`
 	Seconds        float64   `json:"seconds"`
+	// Sets are the input sets (cncf, popular, graduated) that listed the chart.
+	Sets   []string     `json:"sets,omitempty"`
+	Images *ChartImages `json:"images,omitempty"`
 }
 
 type checker struct {
@@ -77,6 +80,10 @@ type checker struct {
 	timeout    time.Duration
 	retryDelay time.Duration
 	idx        *indexCache
+	// render runs `helm template` on every pulled chart and classifies its
+	// images against targets, the image mirror hosts or prefixes.
+	render  bool
+	targets []string
 }
 
 func newChecker(proxy *url.URL, c, upstream *http.Client, helm, work string, timeout, retryDelay time.Duration) *checker {
@@ -108,7 +115,7 @@ type upstream struct {
 // check has a named result so the deferred duration lands in the returned value.
 func (k *checker) check(j job) (r Result) {
 	start := time.Now()
-	r = Result{RepoURL: j.pkg.Repository.URL, Chart: j.pkg.Name, Version: j.version}
+	r = Result{RepoURL: j.pkg.Repository.URL, Chart: j.pkg.Name, Version: j.version, Sets: j.pkg.Sets}
 	defer func() { r.Seconds = time.Since(start).Seconds() }()
 
 	if !strings.HasPrefix(r.RepoURL, "https://") {
@@ -166,7 +173,9 @@ func repoPath(repoURL string) string {
 	if err != nil {
 		return strings.TrimPrefix(repoURL, "https://")
 	}
-	return u.Host + strings.TrimSuffix(u.Path, "/")
+	// OCI repository names are lowercase; the host is case-insensitive, the
+	// path is not, so only the host is folded.
+	return strings.ToLower(u.Host) + strings.TrimSuffix(u.Path, "/")
 }
 
 func (k *checker) upstreamCheck(j job, freshIndex bool) (*upstream, string, string) {
@@ -227,7 +236,7 @@ func (k *checker) viaProxy(r *Result, up *upstream) (*Evidence, error) {
 	tag := strings.ReplaceAll(up.cv.Version, "+", "_")
 	base := k.proxy.String() + "/v2/" + name
 	// Digests describe this attempt only; a retry must not report the last one's.
-	r.ManifestDigest, r.LayerDigest = "", ""
+	r.ManifestDigest, r.LayerDigest, r.Images = "", "", nil
 
 	body, pe, err := k.proxyGet("manifest", base+"/manifests/"+tag, ocispec.MediaTypeImageManifest, 4<<20)
 	if err != nil {
@@ -257,6 +266,13 @@ func (k *checker) viaProxy(r *Result, up *upstream) (*Evidence, error) {
 	}
 	layer := m.Layers[0]
 	r.LayerDigest = layer.Digest.String()
+	if rewritesImages(m.Annotations) {
+		// A chart with rewritten images differs from the upstream tarball by
+		// design; the served bytes are then checked against the manifest only.
+		served := *up
+		served.digest, served.size = layer.Digest.String(), layer.Size
+		up = &served
+	}
 	if layer.Digest.String() != up.digest || layer.Size != up.size {
 		return pe.Evidence, fmt.Errorf("manifest layer %s (%d bytes), upstream tarball %s (%d bytes)", layer.Digest, layer.Size, up.digest, up.size)
 	}
@@ -287,7 +303,13 @@ func (k *checker) viaProxy(r *Result, up *upstream) (*Evidence, error) {
 	if ev, err := k.layer(base+"/blobs/"+layer.Digest.String(), up); err != nil {
 		return ev, err
 	}
-	return k.helmChecks(r.OCIRef, up)
+	return k.helmChecks(r, up, m.Annotations)
+}
+
+// rewritesImages reports a manifest that announces at least one rewritten image.
+func rewritesImages(annotations map[string]string) bool {
+	var entries []RewriteEntry
+	return json.Unmarshal([]byte(annotations[annotationRewritten]), &entries) == nil && len(entries) > 0
 }
 
 func (k *checker) proxyGet(step, u, accept string, limit int64) ([]byte, *proxyEvidenceRef, error) {
@@ -358,7 +380,8 @@ func (k *checker) layer(u string, up *upstream) (*Evidence, error) {
 	return nil, nil
 }
 
-func (k *checker) helmChecks(ref string, up *upstream) (*Evidence, error) {
+func (k *checker) helmChecks(r *Result, up *upstream, annotations map[string]string) (*Evidence, error) {
+	ref := r.OCIRef
 	dest, err := os.MkdirTemp(k.work, "pull-")
 	if err != nil {
 		return nil, err
@@ -381,6 +404,15 @@ func (k *checker) helmChecks(ref string, up *upstream) (*Evidence, error) {
 	if d := digestOf(data); d != up.digest {
 		ev.Detail = fmt.Sprintf("pulled %s %s, upstream %s", filepath.Base(files[0]), d, up.digest)
 		return ev, fmt.Errorf("helm pull: %s", ev.Detail)
+	}
+	if k.render {
+		// A render failure says something about the chart, not the proxy,
+		// so it is recorded and does not fail the check.
+		if out, err := k.helmTemplate(files[0]); err != nil {
+			r.Images = &ChartImages{RenderError: err.Error(), RewriteInfo: hasRewriteInfo(annotations)}
+		} else {
+			r.Images = chartImages(out, annotations, k.targets)
+		}
 	}
 
 	out, ev, err := k.helmRun("helm-show-chart", "show", "chart", ref, "--version", up.cv.Version)

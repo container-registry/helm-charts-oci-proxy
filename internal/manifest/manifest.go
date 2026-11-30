@@ -44,12 +44,18 @@ type Manifests struct {
 	config      Config
 	httpClient  *http.Client
 	layerClient *http.Client
+
+	reportsMu sync.Mutex
+	reports   map[string]string // last image report per repo and version
 }
 
 func NewManifests(ctx context.Context, config Config, cache Cache, log logrus.StdLogger) *Manifests {
 	concurrency := config.PrepareConcurrency
 	if concurrency <= 0 {
 		concurrency = DefaultPrepareConcurrency
+	}
+	if config.CacheTTL <= 0 {
+		config.CacheTTL = DefaultCacheTTL
 	}
 	ma := &Manifests{
 		records:    map[string]map[string]*record{},
@@ -58,6 +64,7 @@ func NewManifests(ctx context.Context, config Config, cache Cache, log logrus.St
 		cache:      cache,
 		httpClient: newDownloadClient(config.AllowPrivateNetworks),
 		slots:      make(chan struct{}, concurrency),
+		reports:    map[string]string{},
 	}
 	ma.layerClient = newLayerClient(ma.httpClient)
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/errors"
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	helmregistry "helm.sh/helm/v3/pkg/registry"
@@ -48,9 +49,9 @@ func layerDescriptor(downloadURL string, d digest.Digest, size int64) ocispec.De
 // prepareStreamed builds the OCI manifest for a chart version from a single
 // streamed read of its tarball: the bytes are hashed and counted as they pass,
 // the chart is validated on the way, and only the config blob and the manifest
-// are kept. With rewriteHost set, the dependencies are rewritten in the same
-// pass. The layer is served later by streaming it from the upstream again.
-func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVer *repo.ChartVersion, downloadURL, reference, rewriteHost string) *errors.RegError {
+// are kept. The chart is rewritten by plan in the same pass. The layer is
+// served later by streaming it from the upstream again.
+func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVer *repo.ChartVersion, downloadURL, reference string, plan rewritePlan) *errors.RegError {
 	body, err := m.openUpstream(ctx, downloadURL)
 	if err != nil {
 		return downloadError(err, "MANIFEST_UNKNOWN")
@@ -73,11 +74,11 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 	served := counter
 	var archive io.Reader = br
 	var rw *rewriteReader
-	if rewriteHost != "" {
-		rw = rewriteStream(struct {
+	if plan.active() {
+		rw = rewriteStream(ctx, struct {
 			io.Reader
 			io.Closer
-		}{br, body}, rewriteHost, m.log)
+		}{br, body}, plan, m.log)
 		defer rw.Close()
 		served = newHashingReader(rw)
 		archive = served
@@ -90,10 +91,16 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 		if counter.n > maxDownloadSize {
 			return upstreamError("upstream %s response exceeds %d bytes", downloadURL, maxDownloadSize)
 		}
+		if rw != nil && rw.imagesFailed() {
+			imageRewriteFailures.Add(1)
+			m.log.Printf("warning: failed to rewrite the images of %s, serving them unchanged: %v", downloadURL, rw.err)
+			plan.images = nil
+			return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, plan)
+		}
 		// A chart whose dependencies cannot be rewritten is served as published.
 		if rw != nil && rw.failed() {
 			m.log.Printf("warning: failed to rewrite dependencies of %s, serving the original: %v", downloadURL, err)
-			return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, "")
+			return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, rewritePlan{})
 		}
 		return upstreamError("upstream %s did not return a valid chart archive: %v", downloadURL, err)
 	}
@@ -105,10 +112,26 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 		return upstreamError("upstream %s response exceeds %d bytes", downloadURL, maxDownloadSize)
 	}
 	m.checkIndexDigest(chartVer, counter.d.Digest().Encoded())
-	// A chart without dependencies to rewrite keeps the upstream's bytes.
-	if rw != nil && !rw.modified {
-		served, rewriteHost = counter, ""
+	layer := &blob{urls: []string{downloadURL}, source: counter.d.Digest()}
+	var report images.Report
+	if rw != nil {
+		if plan.images != nil {
+			report = rw.res.report()
+		}
+		if rw.res.modified() {
+			layer.replace = rw.res.replace
+		} else {
+			// A chart without anything to rewrite keeps the upstream's bytes.
+			served = counter
+		}
 	}
-	layer := layerDescriptor(downloadURL, served.d.Digest(), served.n)
-	return m.storeChart(repoKey, chartVer, reference, chartMeta, layer, rewriteHost, downloadURL)
+	layer.digest, layer.size = served.d.Digest(), served.n
+	desc := layerDescriptor(downloadURL, layer.digest, layer.size)
+	if rerr := m.storeChart(repoKey, chartVer, reference, chartMeta, desc, layer, imageAnnotations(report)); rerr != nil {
+		return rerr
+	}
+	if plan.images != nil {
+		m.imagesPrepared(repoKey, chartVer.Version, report)
+	}
+	return nil
 }

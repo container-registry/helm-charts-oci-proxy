@@ -1,0 +1,484 @@
+package images
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Options are the inputs of a rewrite that come from the configuration.
+type Options struct {
+	Mapping *Mapping
+	// Implicit rewrites references without a registry as docker.io.
+	Implicit bool
+}
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// imageKeys are the keys a reference is composed from. A mapping that repeats
+// one of them is ambiguous: which value Helm uses depends on its YAML parser.
+var imageKeys = map[string]bool{"registry": true, "repository": true, "image": true, "tag": true, "digest": true}
+
+// maxMergeDepth bounds nested "<<" merge keys.
+const maxMergeDepth = 32
+
+// workBudget bounds the steps of one file: nodes visited plus keys copied by
+// merges. Merges multiply work (n mappings merging one with k keys copy n*k),
+// so a small file could otherwise keep a preparation busy for minutes. The
+// largest real values file seen, kube-prometheus-stack, needs well under 1%.
+const workBudget = 4 << 20
+
+// ctxCheckEvery spaces the context checks of the walk.
+const ctxCheckEvery = 1024
+
+// Splice replaces Len bytes at offset Off of a file with Repl.
+type Splice struct {
+	Off, Len int
+	Repl     string
+}
+
+// Apply returns src with the splices, sorted by offset and not overlapping,
+// applied.
+func Apply(src []byte, splices []Splice) []byte {
+	size := len(src)
+	for _, sp := range splices {
+		size += len(sp.Repl) - sp.Len
+	}
+	out := make([]byte, 0, size)
+	pos := 0
+	for _, sp := range splices {
+		out = append(out, src[pos:sp.Off]...)
+		out = append(out, sp.Repl...)
+		pos = sp.Off + sp.Len
+	}
+	return append(out, src[pos:]...)
+}
+
+// RewriteValues finds the image references of a values.yaml and returns the
+// splices that replace the registry of every mapped one in place, sorted by
+// offset; none when nothing is rewritten. dir is recorded in the findings. An
+// error means the file cannot be rewritten safely.
+func RewriteValues(ctx context.Context, src []byte, dir string, opt Options) (splices []Splice, findings []Finding, err error) {
+	body := bytes.TrimPrefix(src, utf8BOM)
+	var doc yaml.Node
+	if err := yaml.Unmarshal(body, &doc); err != nil {
+		return nil, nil, err
+	}
+	s := newScanner(ctx, body, dir, opt)
+	s.walk(&doc)
+	if s.err != nil {
+		return nil, nil, s.err
+	}
+	splices, err = s.text.splices(s.edits, len(src)-len(body))
+	if err != nil {
+		return nil, nil, err
+	}
+	return splices, s.findings, nil
+}
+
+type scanner struct {
+	ctx      context.Context
+	work     int
+	fields   map[*yaml.Node]map[string]*yaml.Node
+	text     *source
+	dir      string
+	opt      Options
+	findings []Finding
+	edits    []edit
+	visited  map[*yaml.Node]bool
+	err      error
+}
+
+func newScanner(ctx context.Context, body []byte, dir string, opt Options) *scanner {
+	return &scanner{ctx: ctx, text: newSource(body), dir: dir, opt: opt,
+		visited: map[*yaml.Node]bool{}, fields: map[*yaml.Node]map[string]*yaml.Node{}}
+}
+
+// spend counts n steps and fails once the budget is used up or the context
+// ended.
+func (s *scanner) spend(n int) error {
+	before := s.work
+	s.work += n
+	if s.work > workBudget {
+		return fmt.Errorf("image discovery exceeds its work budget of %d steps (merge keys multiply work)", workBudget)
+	}
+	if s.work/ctxCheckEvery != before/ctxCheckEvery {
+		return s.ctx.Err()
+	}
+	return nil
+}
+
+func resolve(n *yaml.Node) *yaml.Node {
+	for i := 0; n != nil && n.Kind == yaml.AliasNode && i < maxMergeDepth; i++ {
+		n = n.Alias
+	}
+	return n
+}
+
+// walk visits every mapping once, also through aliases, so an anchored image
+// is found once however often it is referenced.
+func (s *scanner) walk(n *yaml.Node) {
+	n = resolve(n)
+	if n == nil || s.err != nil || s.visited[n] {
+		return
+	}
+	if s.err = s.spend(1); s.err != nil {
+		return
+	}
+	switch n.Kind {
+	case yaml.DocumentNode:
+		for _, c := range n.Content {
+			s.walk(c)
+		}
+	case yaml.SequenceNode:
+		s.visited[n] = true
+		for _, c := range n.Content {
+			s.walk(c)
+		}
+	case yaml.MappingNode:
+		s.visited[n] = true
+		fields, err := s.mappingFields(n, 0)
+		if err != nil {
+			s.err = err
+			return
+		}
+		s.image(fields)
+		for i := 1; i < len(n.Content); i += 2 {
+			s.walk(n.Content[i])
+		}
+	}
+}
+
+// mappingFields returns the effective keys of a mapping: its own and those it
+// merges with "<<", own keys first, then earlier merges before later ones.
+// The result is computed once per mapping, however often it is merged.
+func (s *scanner) mappingFields(n *yaml.Node, depth int) (map[string]*yaml.Node, error) {
+	if f, ok := s.fields[n]; ok {
+		return f, nil
+	}
+	if depth > maxMergeDepth {
+		return nil, fmt.Errorf("line %d: merge keys nested deeper than %d", n.Line, maxMergeDepth)
+	}
+	own := map[string]*yaml.Node{}
+	var merges []*yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], resolve(n.Content[i+1])
+		if k.Kind != yaml.ScalarNode || v == nil {
+			continue
+		}
+		if k.ShortTag() == "!!merge" {
+			if v.Kind == yaml.SequenceNode {
+				for _, c := range v.Content {
+					merges = append(merges, resolve(c))
+				}
+			} else {
+				merges = append(merges, v)
+			}
+			continue
+		}
+		if _, dup := own[k.Value]; dup && imageKeys[k.Value] {
+			return nil, fmt.Errorf("line %d: key %q is defined twice in one mapping", k.Line, k.Value)
+		}
+		own[k.Value] = v
+	}
+	for _, m := range merges {
+		if m == nil || m.Kind != yaml.MappingNode {
+			continue
+		}
+		mf, err := s.mappingFields(m, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.spend(len(mf)); err != nil {
+			return nil, err
+		}
+		for k, v := range mf {
+			if _, ok := own[k]; !ok {
+				own[k] = v
+			}
+		}
+	}
+	s.fields[n] = own
+	return own, nil
+}
+
+func strScalar(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.ScalarNode && n.ShortTag() == "!!str" {
+		return n
+	}
+	return nil
+}
+
+func isBlock(n *yaml.Node) bool {
+	return n != nil && n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0
+}
+
+// image reports the reference a mapping describes, if any: a repository or
+// image string, optionally with registry, tag and digest siblings.
+func (s *scanner) image(fields map[string]*yaml.Node) {
+	nameNode := strScalar(fields["repository"])
+	if nameNode == nil {
+		nameNode = strScalar(fields["image"])
+	}
+	if nameNode == nil || nameNode.Value == "" {
+		return
+	}
+	_, hasRegistry := fields["registry"]
+	regNode := strScalar(fields["registry"])
+	// Helm renders a numeric tag too, so it counts; null and booleans do not.
+	tagNode := fields["tag"]
+	if tagNode != nil && (tagNode.Kind != yaml.ScalarNode || tagNode.ShortTag() == "!!null" || tagNode.ShortTag() == "!!bool") {
+		tagNode = nil
+	}
+	digestNode := strScalar(fields["digest"])
+	regText := ""
+	if regNode != nil {
+		regText = regNode.Value
+	}
+
+	for _, n := range []*yaml.Node{regNode, nameNode, tagNode, digestNode} {
+		if n != nil && strings.Contains(n.Value, "{{") {
+			s.skip(joinRegistry(regText, nameNode.Value), "", ReasonTemplate)
+			return
+		}
+	}
+	if strings.Contains(nameNode.Value, "://") || strings.Contains(regText, "://") {
+		return
+	}
+	if isBlock(nameNode) || isBlock(regNode) {
+		raw := joinRegistry(strings.TrimSpace(regText), strings.TrimSpace(nameNode.Value))
+		if repo, _, _ := SplitReference(raw); validRepository(repo) {
+			s.skip(raw, "", ReasonBlockScalar)
+		}
+		return
+	}
+
+	repoPart, tag, digest := SplitReference(nameNode.Value)
+	base := joinRegistry(regText, repoPart)
+	if !validRepository(base) {
+		return
+	}
+	if tag == "" && digest == "" {
+		if tagNode != nil {
+			tag = tagNode.Value
+		}
+		if digestNode != nil {
+			digest = digestNode.Value
+		}
+	}
+	f := Finding{Dir: s.dir, Base: base, Suffix: suffix(tag, digest), NeedsAppVersion: tag == "" && digest == ""}
+
+	var hostText, path string
+	hostNode := regNode
+	switch {
+	case regText != "":
+		h, regPath, _ := strings.Cut(regText, "/")
+		hostText, path = h, strings.TrimPrefix(regPath+"/"+repoPart, "/")
+	default:
+		h, rest, ok := splitHost(repoPart)
+		hostText, path, hostNode = h, rest, nameNode
+		if !ok {
+			hostText, path, hostNode = "", repoPart, nil
+		}
+	}
+	f.HostLen = len(hostText)
+	f.Host = DockerHub
+	if hostText != "" {
+		f.Host = CanonicalHost(hostText)
+	} else if hasRegistry || !s.opt.Implicit {
+		// A sibling registry key, even an empty one, means the templates
+		// compose the registry themselves; prefixing the repository would
+		// double it.
+		f.Reason = ReasonImplicitDisabled
+		s.findings = append(s.findings, f)
+		return
+	}
+	t, ok := s.opt.Mapping.Lookup(f.Host)
+	if !ok {
+		f.Reason = ReasonNoMapping
+		s.findings = append(s.findings, f)
+		return
+	}
+	lib := f.Host == DockerHub && singleSegment(path)
+	var edits []edit
+	switch {
+	case hostNode == regNode && hostNode != nil:
+		edits = append(edits, edit{node: regNode, k: len(hostText), repl: t})
+		if lib {
+			edits = append(edits, edit{node: nameNode, repl: "library/"})
+		}
+	case hostNode == nameNode:
+		repl := t
+		if lib {
+			repl += "/library"
+		}
+		edits = append(edits, edit{node: nameNode, k: len(hostText), repl: repl})
+	default:
+		repl := t + "/"
+		if lib {
+			repl += "library/"
+		}
+		edits = append(edits, edit{node: nameNode, repl: repl})
+	}
+	for i := range edits {
+		ok, err := s.text.locate(&edits[i])
+		if err != nil {
+			s.err = err
+			return
+		}
+		if !ok {
+			f.Reason = ReasonEscaped
+			s.findings = append(s.findings, f)
+			return
+		}
+	}
+	f.Target, f.Library = t, lib
+	s.findings = append(s.findings, f)
+	s.edits = append(s.edits, edits...)
+}
+
+// skip records a value that is not rewritten; it has no tag of its own.
+func (s *scanner) skip(base, host, reason string) {
+	s.findings = append(s.findings, Finding{Dir: s.dir, Base: base, Reason: reason, Host: host})
+}
+
+func joinRegistry(registry, repo string) string {
+	if registry == "" {
+		return repo
+	}
+	return registry + "/" + repo
+}
+
+func suffix(tag, digest string) string {
+	var b strings.Builder
+	if tag != "" {
+		b.WriteString(":" + tag)
+	}
+	if digest != "" {
+		b.WriteString("@" + digest)
+	}
+	return b.String()
+}
+
+// edit replaces the first k bytes of a scalar's value with repl.
+type edit struct {
+	node *yaml.Node
+	k    int
+	repl string
+	off  int // byte offset of the value in the source, set by locate
+}
+
+// source is a YAML text with the byte offset of every line, counted the way
+// yaml.v3 counts lines.
+type source struct {
+	b          []byte
+	lineStarts []int
+}
+
+func newSource(b []byte) *source {
+	starts := []int{0}
+	for i := 0; i < len(b); {
+		switch {
+		case b[i] == '\r' && i+1 < len(b) && b[i+1] == '\n':
+			i += 2
+		case b[i] == '\n' || b[i] == '\r':
+			i++
+		case bytes.HasPrefix(b[i:], []byte("\u0085")), bytes.HasPrefix(b[i:], []byte("\u2028")), bytes.HasPrefix(b[i:], []byte("\u2029")):
+			_, size := utf8.DecodeRune(b[i:])
+			i += size
+		default:
+			i++
+			continue
+		}
+		starts = append(starts, i)
+	}
+	return &source{b: b, lineStarts: starts}
+}
+
+// valueOffset returns the byte offset where the value of a scalar node starts,
+// past an anchor, a tag and an opening quote.
+func (s *source) valueOffset(n *yaml.Node) (int, bool) {
+	if n.Line < 1 || n.Line > len(s.lineStarts) {
+		return 0, false
+	}
+	off := s.lineStarts[n.Line-1]
+	// yaml.v3 counts columns in characters, not bytes.
+	for c := 1; c < n.Column; c++ {
+		if off >= len(s.b) {
+			return 0, false
+		}
+		_, size := utf8.DecodeRune(s.b[off:])
+		off += size
+	}
+	for off < len(s.b) && (s.b[off] == '&' || s.b[off] == '!') {
+		for off < len(s.b) && s.b[off] != ' ' && s.b[off] != '\t' {
+			off++
+		}
+		for off < len(s.b) && (s.b[off] == ' ' || s.b[off] == '\t') {
+			off++
+		}
+	}
+	if n.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0 {
+		off++
+	}
+	return off, off <= len(s.b)
+}
+
+// locate sets the offset of an edit and checks that the source holds the
+// value's text there. ok is false when a quoted value spells its start with
+// escape sequences; an error means the position does not hold the value.
+func (s *source) locate(e *edit) (ok bool, err error) {
+	off, found := s.valueOffset(e.node)
+	v := e.node.Value
+	m := e.k
+	if m == 0 {
+		m = len(v)
+		if i := strings.IndexAny(v, "/:@"); i >= 0 {
+			m = i
+		}
+	}
+	if found && off+m <= len(s.b) && string(s.b[off:off+m]) == v[:m] {
+		e.off = off
+		return true, nil
+	}
+	if e.node.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0 {
+		return false, nil
+	}
+	return false, fmt.Errorf("line %d column %d: source text does not match the value %q", e.node.Line, e.node.Column, v)
+}
+
+// splices turns located edits into splices of the file the source starts at
+// byte base of. Edits of the same value are deduplicated; overlapping edits
+// are an error.
+func (s *source) splices(edits []edit, base int) ([]Splice, error) {
+	byOff := map[int]edit{}
+	for _, e := range edits {
+		if o, dup := byOff[e.off]; dup {
+			if o.k != e.k || o.repl != e.repl {
+				return nil, fmt.Errorf("line %d: conflicting rewrites of one value", e.node.Line)
+			}
+			continue
+		}
+		byOff[e.off] = e
+	}
+	uniq := make([]edit, 0, len(byOff))
+	for _, e := range byOff {
+		uniq = append(uniq, e)
+	}
+	sort.Slice(uniq, func(i, j int) bool { return uniq[i].off < uniq[j].off })
+	var out []Splice
+	pos := 0
+	for _, e := range uniq {
+		if e.off < pos {
+			return nil, fmt.Errorf("line %d: overlapping rewrites", e.node.Line)
+		}
+		out = append(out, Splice{Off: base + e.off, Len: e.k, Repl: e.repl})
+		pos = e.off + e.k
+	}
+	return out, nil
+}

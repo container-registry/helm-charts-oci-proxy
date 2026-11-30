@@ -1,0 +1,5 @@
+apiVersion: v2
+name: edge
+version: 0.1.0
+appVersion: "2.0.0"
+description: Discovery and rewrite edge cases from chapters 1, 6 and 7 of the image proxying guide.

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -125,5 +126,23 @@ func TestHandle_VPrefixFallbackSharesOneDownload(t *testing.T) {
 				t.Errorf("tags/list = %v, want [1.0.0 2.0.0]", got)
 			}
 		})
+	}
+}
+
+// A tag that names an index version with the "v" toggled is an alias of that
+// version's record; once the record expired, the alias must not keep the
+// expired record alive nor stop the version from being prepared again.
+func TestHandle_VPrefixAliasIsPreparedAgainAfterExpiry(t *testing.T) {
+	m, repo, digests, downloads := versionsServer(t, "v1.17.1")
+	m.config.CacheTTL = 20 * time.Millisecond
+	if got := layerDigest(t, m, repo, "1.17.1"); got != digests["v1.17.1"] {
+		t.Fatalf("layer %s, want %s", got, digests["v1.17.1"])
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := layerDigest(t, m, repo, "1.17.1"); got != digests["v1.17.1"] {
+		t.Fatalf("after expiry: layer %s, want %s", got, digests["v1.17.1"])
+	}
+	if n := downloads.Load(); n != 2 {
+		t.Errorf("%d downloads, want 2", n)
 	}
 }

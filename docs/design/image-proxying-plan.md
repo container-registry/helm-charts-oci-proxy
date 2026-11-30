@@ -1,0 +1,378 @@
+# Plan: chart and referenced image proxying
+
+Status: implemented on `feat/image-proxy` (milestones 1 to 8), not released; see "Implementation notes". Source ADR: Notion TAS-485 "Chart and Referenced Image Proxying"
+(helmper `be1c592`, charts-syncer `v2@9bdcd96`, verified 2026-09-11). This plan applies the ADR
+to the code on `main` @ `78cab51` and corrects the parts of the ADR the code has since outrun.
+Code references below are to that commit.
+
+## Goal
+
+A chart pulled through the proxy installs without reaching the upstream image registries: the
+proxy discovers the images a chart references, rewrites the chart so those images are pulled
+through a pull-through cache (a Harbor proxy cache project, or any registry mirror the operator
+names), keeps the chart's `images` annotation consistent, and optionally warms the cache.
+
+Non-goals for v1: copying image blobs itself (Harbor does that), air-gap bundles (charts-syncer
+wrap/unwrap), signing, scanning, `helm template` render-based discovery, `Images.lock`, adding an
+`images` annotation to charts that have none.
+
+## What we take from prior art
+
+| Idea | From | Taken as |
+|---|---|---|
+| values.yaml structural walk (`registry`, `repository`, `image`, `tag`, `digest`), single `image: "host/repo:tag"` string | helmper `pkg/helm/parser.go`, dt walker | own implementation, same key set |
+| skip values containing `://` or `{{`, validate with `name.ParseReference` | dt (Apache-2.0 up to v0.4.12) | same rule, plus the template guard |
+| rewrite the `images` annotation together with values | charts-syncer / dt relocator | yes; see "Bitnami guard" below |
+| subchart recursion | both | `charts/<x>/` dirs in v1; nested `charts/*.tgz` deferred (see below) |
+| comment-preserving YAML edits | dt (yaml-jsonpath) | byte splices at `yaml.v3` node positions, no re-encode |
+| exact-host registry remap table (`mirrors`) | helmper `mirrors` | static `IMAGE_MIRRORS` mapping source |
+| per-chart error collection, never abort | charts-syncer | rewrite failure serves the chart unmodified with a warning |
+| `enabled`-aware walk | helmper | **rejected**: enabling a component later would pull an un-rewritten image |
+| path flattening / TLD stripping | charts-syncer v2.4+, helmper | **rejected**: namespace collisions; repository path is preserved |
+| use as a dependency | both | **rejected**: charts-syncer and dt ≥ v0.5.0 are Broadcom-licensed; helmper drags Trivy/BuildKit/Cosign |
+
+## Corrections to the ADR against current `main`
+
+1. **No per-request toggle.** The ADR proposes `?rewrite_images=`. PR #110 made dependency rewriting
+   process-wide because prepared charts are shared by all clients and keyed by version only
+   (`internal/manifest/config.go:23-29`). Image rewriting follows the same rule.
+2. **There is no `replaceChartYAML`.** The chart is converted in one streamed pass
+   (`prepareStreamed` stream_prepare.go:53 → `rewriteStream` rewrite.go:58 → `rewriteChart`
+   rewrite.go:78), and the layer is **re-streamed from upstream and re-rewritten on every blob
+   GET** (`openBlob` blobs.go:98-99), checked against the stored digest at EOF (`verifiedLayer`
+   blobs.go:129-141; the last byte is held back, blobs.go:143). Records live in memory only and
+   expire after `MANIFEST_CACHE_TTL` (default 60 s, cmd/serve.go:183; store.go:53). Consequence:
+   the bytes produced at blob GET must equal the bytes produced at prepare. See "Determinism".
+3. **Mapping sources are pluggable.** The ADR assumes Harbor. The public instance
+   (chartproxy.container-registry.com) has no Harbor admin access, and tests need a mapping
+   without Harbor. Two sources, merged with static winning: `IMAGE_MIRRORS` and Harbor discovery.
+
+## Architecture
+
+```
+prepareStreamed
+  └─ rewriteStream(src, plan)                    plan = {proxyHost, images *images.Snapshot}
+       └─ rewriteChart: tar entry loop (entry order unchanged)
+            ├─ <dir>/Chart.yaml    deps rewrite (existing) + `images` annotation rewrite (new)
+            ├─ <dir>/values.yaml   image rewrite (new), byte splices
+            │    <dir> = <top> or <top>/charts/<x>[/charts/<y>...]
+            └─ <top>/charts/<x>.tgz   passed through unchanged in v1, counted
+       records replacements: entry index → new bytes
+  └─ readChartMetadata (unchanged, reads the rewritten stream)
+  └─ storeChart(..., layer.replace)           replacements frozen in the blob
+openBlob → replaceEntries(body, blob.replace) same bytes by construction → digest verifies
+after storeChart: prewarm.Enqueue(report.Rewritten)   async, never blocks
+```
+
+### Packages
+
+- `internal/images/discover.go`: `Discover(values []byte) []Ref` over `go.yaml.in/yaml/v3`
+  nodes (already compiled into the binary via `sigs.k8s.io/yaml` v1.6.0; `gopkg.in/yaml.v3` is not).
+  Follows aliases and `<<` merge keys. A `Ref` keeps the scalar node (Line, Column, Style) of
+  each component it was composed from. `DiscoverAnnotation(s string)` parses the `images` and
+  `artifacthub.io/images` annotation values (YAML list of `{name, image}`); these are the only two
+  keys seen in 131 cached charts, `helm.sh/images` does not exist in Helm v3.22.1 or v4.3.2.
+- `internal/images/ref.go`: validation with `github.com/google/go-containerregistry/pkg/name`.
+  This is a **new dependency** (not in go.mod or go.sum today). Facts from v0.22.1 that shape the
+  code: registry detection is "first segment is `localhost` or contains `.` or `:`"
+  (repository.go:89); `docker.io` is normalized to `index.docker.io` (registry.go:134-137), so the
+  mapping key uses its own canonical form (`docker.io`; `index.docker.io` and
+  `registry-1.docker.io` fold into it); `NewDigest` drops the tag of `repo:tag@sha256:...`
+  (digest.go:116-119). Therefore a rewrite never re-serializes a parsed reference: it replaces
+  only the registry prefix inside the original scalar. Tags are read from `Node.Value` (source
+  text), so `tag: 1.10` stays `1.10` for reporting; Helm itself renders that as `1.1`, which is
+  the chart's bug and is reported, not fixed.
+- `internal/images/rewrite.go`: `RewriteValues(values []byte, refs, snap) (out []byte, report)`
+  computes splices (line start byte offset + `Column-1` runes, Column counts characters per
+  yaml.v3 scannerc.go `skip`; +1 for single or double quoted styles) and applies them back to
+  front. Block scalars and values containing escapes in the registry part are skipped and
+  reported. Rewrites the registry wherever it lives: `registry` key, prefix of `repository`,
+  prefix of `image`. For Docker Hub single-segment repositories (`nginx`) the splice also inserts
+  `library/`, because generic mirrors need it and Harbor otherwise answers with a 301
+  (harbor `src/server/middleware/repoproxy/proxy.go:119-127`). A missing registry (implicit
+  `docker.io`) is the riskiest case (templates may prepend their own registry), so it is applied
+  only when no sibling `registry` key exists and is measured by the bulk check before it ships
+  enabled. `RewriteAnnotation(s string, snap)` does the same splices inside the annotation string.
+- `internal/images/mapping.go`: `Source` interface, `Snapshot` (immutable
+  `map[registryHost]target`), `Static` (from `IMAGE_MIRRORS`), `Merged`.
+- `internal/harbor/client.go`: `GET /api/v2.0/projects?page_size=100` paged, keep
+  `registry_id > 0` (field in the Project model, harbor `api/v2.0/swagger.yaml` Project
+  definition, `src/server/v2.0/handler/model/project.go:79`), plus one `GET /api/v2.0/registries`
+  (paged) joined on id for the upstream URL, instead of one `GET /registries/{id}` per project.
+  Cached by `IMAGE_MAPPING_TTL` with singleflight. `EnsureProxyCache(host)` in milestone 7.
+- `internal/images/prewarm.go`: bounded worker pool with a dedup set and a queue limit; GET
+  manifest by tag through the target, if index GET each platform manifest, optionally GET blobs.
+  `go-containerregistry/pkg/v1/remote` (same new module) for the token handshake.
+
+### Bitnami guard and why there is no Chart.yaml hold-back
+
+`common.errors.insecureImages` (bitnami common `templates/_errors.tpl`, checked in valkey 2.2.3)
+compares each rendered `registry/repository` and `repository:tag` against the chart's own
+`Chart.Annotations.images` with substring `contains`. It only `fail`s when the annotation still
+contains `docker.io/bitnami/` or `docker.io/bitnamiprem/`; otherwise it prints a warning. Charts
+without the annotation never call it with a meaningful list. So:
+
+- An existing annotation is rewritten from the mapping alone (each entry is a full reference), which
+  needs nothing from `values.yaml`. Rewritten values and rewritten annotation then match and no
+  warning is printed.
+- Adding an annotation where none exists is dropped (non-goal). It was the only reason to hold
+  `Chart.yaml` back until `values.yaml` streamed past.
+
+Ordering facts, for the record: `helm package` writes `Chart.yaml`, `Chart.lock`, `values.yaml`,
+schema, templates, files, then subcharts as **directories** (helm v3.22.1
+`pkg/chartutil/save.go:168-236`). Other packagers differ: Bitnami valkey 2.2.3 has
+`valkey/values.yaml` as entry 39, after templates and `charts/common/`. Helm's loader is
+order-independent (`pkg/chart/loader/load.go:75-95`, explicit comment). With no hold-back the
+entry order is never changed.
+
+### Nested `charts/*.tgz`
+
+0 of 131 charts in the local Helm cache contain one, and `helm package` never writes one (see
+above). Rewriting one is feasible: buffer the nested archive (bounded by
+`loader.MaxDecompressedFileSize`, 5 MiB, archive.go:43, already enforced per entry at
+stream.go:75), rewrite it recursively, write it with its new size. Cost: up to 5 MiB per nested
+archive per concurrent prepare and blob GET. Deferred until the bulk check shows charts that need
+it; v1 passes them through and counts them in `images.unmapped` as `nested-archive`.
+
+### Determinism
+
+Re-running the rewrite at blob GET works only if it is a pure function of (upstream bytes, frozen
+inputs). Two ways:
+
+- **A. Frozen snapshot** (ADR draft): store `*images.Snapshot` on the blob next to `rewriteHost`
+  (store.go:35) and redo discovery and rewrite on each GET. Costs a yaml.v3 parse of every
+  rewritten values.yaml per blob GET, and any non-determinism in the rewrite code (map iteration,
+  library upgrade) shows up as a digest mismatch only at serve time.
+- **B. Frozen replacements** (recommended): record `entry index → replacement bytes` during
+  prepare and store it on the blob; `openBlob` copies the upstream stream and substitutes those
+  entries (headers keep their original fields except `Size`, as rewrite.go:106-108 does today).
+  Deterministic by construction, no YAML work on GET. Costs the rewritten files' bytes per held
+  record (typically tens of KiB, ~250 KiB for kube-prometheus-stack), released when the record
+  expires. The existing dependency rewrite can move to the same mechanism later; not required.
+
+Either way: gzip recompression (rewrite.go:85, default level) and tar header copying
+(rewrite.go:112) are deterministic within one binary, which is all that is needed because records
+never leave the process. `store.insert` dedups layers by digest and rewrite inputs (store.go:77);
+compare the digest plus "has replacements". When nothing was rewritten the upstream bytes are
+served as today (stream_prepare.go:109-111).
+
+Digest stability: a mapping change (Harbor TTL refresh) gives a tag a new manifest digest on the
+next prepare. Clients that pin chart digests see a change; documented. Prod already runs one
+replica because a blob GET on a replica that did not prepare the manifest is a 404
+(`deploy/prod/helmrelease.yaml:25-29`, blobs.go:55-58); diverging mappings do not make that worse.
+
+### Manifest annotation
+
+The served OCI manifest gets `io.container-registry.chartproxy.images.rewritten` (JSON list of
+`{from, to}`) and `...images.unmapped` (registries without a mapping, plus skipped entries with a
+reason). Clients ignore unknown annotations; tests and the bulk check read them.
+
+## Configuration (process-wide, strict like #110)
+
+| Env | Default | Meaning |
+|---|---|---|
+| `REWRITE_IMAGES` | `false` | enable discovery + rewrite |
+| `IMAGE_MIRRORS` | `` | `docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy` |
+| `HARBOR_URL` | `` | enables Harbor discovery; target host = its host |
+| `HARBOR_USERNAME` / `HARBOR_PASSWORD` | `` | system robot, see permissions below |
+| `REWRITE_IMPLICIT_REGISTRY` | `false` | also rewrite images with no registry anywhere (implicit `docker.io`) |
+| `IMAGE_MAPPING_TTL` | `300` s | Harbor mapping cache |
+| `PREWARM_IMAGES` | `false` | warm manifests after rewrite |
+| `PREWARM_BLOBS` | `false` | also GET blobs |
+| `PREWARM_CONCURRENCY` | `4` | worker pool |
+| `AUTO_PROVISION_PROXY_CACHE` | `false` | milestone 7, Harbor admin required |
+
+Read with the existing `envReader` (cmd/serve.go:203-252): empty means unset, every invalid value
+is reported at start. Validation: `REWRITE_IMAGES=true` requires at least one mapping source;
+`IMAGE_MIRRORS` keys are bare hosts, targets parse as `host[:port][/path]` (reuse the
+`validateRewrite` checks, cmd/serve.go:256-271); auto-provision requires `HARBOR_URL` and
+credentials.
+
+No `_FILE` variants: nothing in the codebase supports them. The chart renders every
+`app.env_vars` entry as a literal `value:` (chart/templates/deployment.yaml:76-79), so the chart
+gets a generic `extraEnv` list (rendered verbatim, allows `valueFrom.secretKeyRef`) and the
+password comes from a Kubernetes Secret.
+
+Harbor permissions (verified in harbor `src/`): `GET /projects` returns every project to a robot
+only with the system permission `project:list` (or a cover-all project permission); without it a
+robot sees public projects and its named projects (`server/v2.0/handler/project.go:474-512,
+994-999`). `GET /registries` needs system `registry:list`, `GET /registries/{id}` needs
+`registry:read` (`server/v2.0/handler/registry.go:85,97`); both are grantable to system robots
+(`common/rbac/const.go:180,195-198`). Least privilege: system robot with `project:list` and
+`registry:list`; with `PREWARM_IMAGES=true` and private proxy projects, add `repository:pull` on
+all projects (cover-all project permission), otherwise pre-warm of private projects fails with 401.
+
+## Milestones
+
+Each milestone: unit tests first, `task app:test` and `task app:vet` green, review by the
+architecture-reviewer agent before the next.
+
+1. **Reference model and discovery** (`internal/images`, pure). Fixtures: bitnami valkey
+   (annotation + `{registry,repository,tag}`), cert-manager (registry inside repository, empty
+   tag → appVersion), `image: "ghcr.io/x/y:1"`, a `://` value, a `{{ }}` value, digest-only and
+   tag+digest refs, `tag: 1.10`, an anchor/alias, a subchart dir.
+2. **Rewrite** (pure, byte splices). Golden tests assert the output differs from the input only in
+   the spliced ranges; annotation rewritten; unmapped registries untouched; `library/` insertion.
+3. **Streaming integration**: `rewritePlan`, replacements on the blob, nested archives passed
+   through and counted, re-stream test (prepare, change mapping, GET blob → same digest).
+   `helm template` on rewritten bitnami valkey passes with `allowInsecureImages` unset and prints
+   no warning.
+4. **Static mapping + config + chart values**. `IMAGE_MIRRORS`, validation, `extraEnv`, manifest
+   annotations, expvar counters `images_rewritten`, `images_unmapped`, `image_rewrite_failures`
+   (visible on `DIAG_ADDR` `/debug/vars`, cmd/diag.go:21, and sampled by `hack/replay`). One log
+   line per rewritten chart with counts, not per image.
+5. **Harbor mapping source**: client, paging, TTL cache, singleflight, error caching (Harbor down →
+   last good snapshot, else static only, never fail the chart). Counter `harbor_mapping_errors`.
+6. **Pre-warm**: async pool, dedup, queue bound, logs and counters; never blocks serving.
+7. **Auto-provision (opt-in)**: registry type table from the ADR (`docker-hub`, `github-ghcr`,
+   `google-gcr`, else `docker-registry`), skip ECR/ACR with a logged reason, names `auto-<host>` /
+   `proxy-<host>`, `max_upstream_conn: -1`, idempotent on 409.
+8. **Docs**: user guide (`docs/image-proxying.md`), README section, CHANGELOG via release-please.
+
+Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds charts that need it.
+
+## Verification
+
+- Unit: discovery and rewrite tables, splice-only diff, determinism, nested archive pass-through.
+- Integration: Go tests in the style of `internal/manifest/annotations_integration_test.go`
+  (httptest upstream), plus a fake Harbor API and `go-containerregistry/pkg/registry` recording
+  pre-warm GETs.
+- Acceptance: godog executable specs in `test/acceptance/features`, one feature per user guide
+  chapter, hermetic by default, `@network` and `@harbor` tags for real upstreams.
+- Bulk: extend `hack/cncf-e2e` (already pulls every CNCF chart through a running proxy) with
+  `helm template` and a rewritten / unmapped / missed report (rendered image not in the discovery
+  set = walk coverage gap; rendered image with a doubled registry = bad implicit-registry rewrite).
+  Add the Artifact Hub top 100 as a second input list.
+- Real Harbor: devenv Harbor with `dockerhub-proxy` and `quay-proxy`; pre-warmed artifact visible.
+- Memory: `hack/replay` under `GOMEMLIMIT=700MiB` (deploy/prod/helmrelease.yaml:85) with
+  `REWRITE_IMAGES=true`; compare peak heap with the baseline run.
+
+## Risks and open questions
+
+- Coverage of the walk on non-Bitnami charts: measured by the bulk check. Below ~90% of rendered
+  images, revisit the render pass (ADR open question 5).
+- `global.imageRegistry` overrides per-image registries at render time; documented, not set by us.
+- `.prov` signatures and chart digests change when rewritten (same trade-off as dependency rewrite).
+- Pull credentials: rewritten images are pulled by kubelet from the proxy cache project; a private
+  project needs an `imagePullSecret` in every namespace. Document; recommend public proxy projects
+  where policy allows.
+- Harbor `proxy_cache_filter_pattern` (container-registry fork only, harbor `api/v2.0/swagger.yaml`
+  ProjectMetadata) can reject repositories a mapping sends to a project. v1 ignores it; a rejected
+  pull surfaces at install time. Revisit if used in practice.
+- Retention: does a pre-warm GET count as a pull for Harbor's `nDaysSinceLastPull`? Verify in M6.
+
+## Decisions (2026-11-30)
+
+1. Determinism: variant B (stored replacements).
+2. Acceptance tests: godog (`github.com/cucumber/godog`) in `test/acceptance`, run by `go test`,
+   features mirror the user guide chapters. Requested explicitly; unit tests stay plain Go.
+3. Implicit-registry rewriting is behind `REWRITE_IMPLICIT_REGISTRY` (default `false`) until the
+   bulk check shows no doubled registries.
+4. Docker Hub host folding also covers `hub.docker.com`, the URL a Harbor `docker-hub` endpoint
+   carries; without it a Harbor Docker Hub project never matches.
+5. Manifest annotations are omitted when empty. `rewritten` holds one entry per distinct
+   `{from, to}` reference (values and annotation deduplicated). `unmapped` holds `{from, reason}`
+   with reason one of `no-mapping`, `nested-archive`, `block-scalar`, `escaped`, `template`,
+   `implicit-registry-disabled`.
+6. Counters count image references: `images_rewritten`, `images_unmapped`,
+   `image_rewrite_failures`, `prewarm_requests`, `prewarm_failures`, `prewarm_dropped`.
+7. Auto-provision names the Harbor endpoint `auto-<host>` and the project `proxy-<host>` (host
+   with `.` and `:` replaced by `-`). Projects are private. ECR (`*.dkr.ecr.*.amazonaws.com`) and
+   ACR (`*.azurecr.io`) are skipped. A new project is used from the next chart prepare.
+   Amended after the architecture review: hosts come from chart values anyone can publish, so a
+   host gets a proxy cache only when it matches `AUTO_PROVISION_HOSTS` (operator allowlist of
+   `path.Match` patterns such as `quay.io,*.gcr.io`, required with auto-provisioning), and IP
+   addresses and single-label hosts are refused unless `ALLOW_PRIVATE_NETWORKS=true`. An existing
+   endpoint or project (409) is success only when it belongs to the same upstream, because names
+   are slugs (`a.b`, `a-b`, `a:b` share one). At most 2 workers, 64 queued hosts, 1024 remembered.
+8. Pre-warm authenticates with the Harbor credentials for targets on the Harbor host and
+   anonymously for other targets; a digest-only reference is warmed by digest. Amended: the
+   choice is by target host (a static target on the Harbor host also gets the credentials), so
+   the mapping carries no source flag.
+9. Chart: no `imageRewriting` block. Settings go through `app.env_vars`, the password through a
+   new `extraEnv` list (allows `valueFrom.secretKeyRef`).
+
+## Review log
+
+- Corrected "go-containerregistry is already a dependency": it is not in go.mod or go.sum; marked
+  as new.
+- Replaced yaml.v3 Node re-encoding with byte splices: a round trip through
+  `go.yaml.in/yaml/v3` v3.0.5 with indent 2 changed 632 of 2735 lines of kube-prometheus-stack
+  32.0.2 values.yaml and 235 of 1465 of cert-manager v1.17.1 (blank lines dropped, comments
+  re-indented). Pinned the module to `go.yaml.in/yaml/v3`, already in the build.
+- Dropped the Chart.yaml hold-back: the Bitnami guard needs only the existing annotation
+  rewritten, which needs no values; adding an annotation is now a non-goal. Recorded Helm packaging
+  order and loader order-independence with source references.
+- Added determinism variant B (frozen replacement bytes) and the recommendation; added digest
+  stability and single-replica facts.
+- Deferred nested `charts/*.tgz`: none in 131 cached charts, never written by `helm package`.
+- Added go-containerregistry `name` facts (registry detection, `index.docker.io`, tag dropped by
+  `NewDigest`) and the resulting "splice, never re-serialize" rule; added `library/` insertion,
+  `{{` guard, alias/merge-key handling, float-looking tags.
+- Removed `helm.sh/images` annotation key: not in Helm v3.22.1 or v4.3.2 source.
+- Harbor: resolved the robot permission question with source references; switched per-id
+  `GET /registries/{id}` to one `GET /registries`.
+- Config: removed `_FILE` (unsupported anywhere); chart `extraEnv` for secret refs.
+- Tests: bulk check extends `hack/cncf-e2e` instead of a new `hack/popular-charts`; godog flagged
+  as a new framework; memory check uses `hack/replay`; counters tied to `DIAG_ADDR`.
+- Added risks: pull secrets for private proxy projects, fork-only `proxy_cache_filter_pattern`.
+
+## Implementation notes (2026-11-30)
+
+Where the implementation differs from the text above, and why:
+
+- **Package layout.** `internal/images` holds discovery, rewrite, mapping and pre-warm; `internal/harbor` the
+  client, the cached `Source` and the `Provisioner`. Discovery and rewrite are one pass (`RewriteValues`,
+  `RewriteChartYAML`) because the splice position check decides between rewriting and reason `escaped`.
+- **Variant B covers dependencies too.** `rewriteChart` records every changed entry, the dependency rewrite of
+  `Chart.yaml` included; `blob.rewriteHost` is gone. Prepare and blob GET write through the same `copyArchive`
+  loop, so a replay produces the same bytes. Layers are deduplicated by served digest plus upstream digest.
+- **Failure modes.** A values.yaml fails the image rewrite (chart served with images unchanged, counted, warned)
+  when yaml.v3 cannot parse it, when one mapping repeats `registry`, `repository`, `image`, `tag` or `digest`
+  (Helm's yaml.v2-based loader keeps the last, a node walk sees both), or when the rewritten file would exceed
+  `loader.MaxDecompressedFileSize`. `image_rewrite_failures` counts charts, not references.
+- **Null tags.** `tag: ~` and boolean tags count as no tag (found by the bulk check: kyverno rendered `:~`).
+- **`implicit-registry-disabled`** is also the reason for a reference without registry next to a sibling
+  `registry` key while `REWRITE_IMPLICIT_REGISTRY=true`; Decision 5 has no better reason.
+- **Chart digest.** A chart with nothing rewritten keeps the upstream layer digest, but its manifest digest differs
+  when the `unmapped` annotation is present (Decision 5). Two acceptance scenarios compared manifest digests; they now
+  compare layer digests.
+- **Manifest expiry.** A prepared version was served until the first cleanup tick (every 60 s) after
+  `MANIFEST_CACHE_TTL`, and a "v"-toggled alias kept an expired record alive, so a mapping change did not reach a
+  version after `IMAGE_MAPPING_TTL` plus `MANIFEST_CACHE_TTL`. Version references are now prepared again once
+  expired; a manifest digest still resolves until cleanup. `Config.CacheTTL` zero means 60 s.
+- **Config.** `HARBOR_URL` must be `http(s)://host[:port]` and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
+  without credentials `GET /registries` always fails. `PREWARM_CONCURRENCY` is capped at 256.
+- **Pre-warm.** A reference with a tag is warmed by tag even when it also has a digest; one without tag or digest
+  is a failure. Recently warmed references (10 min) are not queued again. The network code lives in
+  `internal/prewarm`, configured with a `func(host) (authn.Authenticator, insecure bool)`; one puller per
+  reference, because a long-lived go-containerregistry puller keeps a reader per repository it saw.
+
+Architecture review rework (2026-11-30):
+
+- **Merge keys.** `<<` merges are resolved once per mapping, and discovery has a work budget (4 Mi steps: nodes
+  visited plus keys copied by merges) and checks the preparation's context. A 615-byte merge chain took 2.2 s
+  at depth 22 before; depth 30 now takes under 1 ms, and 2000 merges of a 3000-key mapping fail the budget in
+  0.3 s. kube-prometheus-stack 94.2.2 uses 0.04% of the budget, a 5 MiB file 0.93%.
+- **Panics.** A panic in the rewrite goroutine is recovered; the chart is served without the rewrite that
+  panicked and counted in `image_rewrite_failures`.
+- **Retained memory.** Records hold splices (offset, old length, replacement) per entry, not rewritten files; a
+  blob GET applies them while streaming. For a 2.7 MB values.yaml the record holds under 100 bytes, before
+  2.78 MB.
+- **YAML memory, measured** (Apple M-series, go1.26): kube-prometheus-stack values.yaml (229 KB) 5.6 ms, 2.7 MB
+  and 20.8k allocations per rewrite; a 5 MiB file 123 ms, 69 MB and 434k allocations, 21 MiB live while the
+  node tree is held. With `PREPARE_CONCURRENCY=4` that is about 105 MiB at worst, so no extra cap.
+- **Repeated preparations.** A version prepared again with the same result does not log, count or pre-warm
+  again (last report per version, 16384 remembered); unmapped hosts still go to provisioning, which spaces its
+  own retries.
+- **Names.** `rewriteChartYAML` is `rewriteDependencies`; `images.Snapshot` is `images.Mapping` (a host to
+  target table, `Source.Mapping`); `Prewarmer.Wait` and `Provisioner.Wait` are gone, the workers stop with the
+  serve context.
+
+Bulk check (`hack/cncf-e2e`, sets popular and graduated, 240 charts, 192 rendered, static mirror for docker.io,
+quay.io, ghcr.io, registry.k8s.io): walk coverage 93.1% with 24 missed images and 0 doubled registries; with
+`REWRITE_IMPLICIT_REGISTRY=true` also 93.1% and 24 missed, but 5 doubled registries in 3 charts (airflow,
+artifact-hub, gitea). Cause: the parent chart overrides a subchart's `image.repository` without `registry`, and the
+subchart directory's own `registry` is rewritten as well. Implicit rewriting therefore stays off by default
+(Decision 3). The missed images are `busybox` and similar in `templates/` test pods, and keys outside the walked set
+(`hub` in istio, `name` in jupyterhub and datadog).

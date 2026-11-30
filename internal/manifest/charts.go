@@ -168,11 +168,7 @@ func (m *Manifests) prepareChart(ctx context.Context, repo string, reference str
 			Message: fmt.Sprintf("chart %s version %s is published only as OCI artifact %s; pull it from there", chartVer.Name, chartVer.Version, chartVer.URLs[0]),
 		}
 	}
-	rewriteHost := ""
-	if m.config.RewriteDependencies {
-		rewriteHost = m.config.ProxyHost
-	}
-	return m.prepareStreamed(ctx, repo, chartVer, u.String(), reference, rewriteHost)
+	return m.prepareStreamed(ctx, repo, chartVer, u.String(), reference, m.rewritePlan(ctx))
 }
 
 func (m *Manifests) GetIndex(repoURLPath string) (*repo.IndexFile, error) {

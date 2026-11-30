@@ -1,13 +1,22 @@
 package manifest
 
-import "time"
+import (
+	"time"
+
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
+)
 
 // DefaultPrepareConcurrency is used when Config.PrepareConcurrency is zero.
 const DefaultPrepareConcurrency = 4
 
+// DefaultCacheTTL is used when Config.CacheTTL is zero.
+const DefaultCacheTTL = time.Minute
+
 type Config struct {
-	Debug              bool
-	CacheTTL           time.Duration // for how long store manifest
+	Debug bool
+	// CacheTTL is how long a prepared version is served before it is
+	// prepared again. Zero means the default.
+	CacheTTL           time.Duration
 	IndexCacheTTL      time.Duration
 	IndexCacheMaxCost  int64 // ristretto MaxCost of the index cache
 	IndexErrorCacheTTL time.Duration
@@ -27,4 +36,22 @@ type Config struct {
 	// ProxyHost is the hostname used for rewritten dependency URLs. Rewriting
 	// is off while it is empty.
 	ProxyHost string
+
+	// Images enables image rewriting when set. Like RewriteDependencies it
+	// applies to every request.
+	Images *ImageConfig
+}
+
+// ImageConfig configures image rewriting.
+type ImageConfig struct {
+	// Source yields the mapping in effect when a chart is prepared.
+	Source images.Source
+	// Implicit rewrites references without a registry as docker.io.
+	Implicit bool
+	// Prewarm, when set, is handed the rewritten references of every
+	// prepared chart. It must not block.
+	Prewarm interface{ Enqueue([]images.Rewritten) }
+	// Provision, when set, is handed the references without a mapping. It
+	// must not block.
+	Provision interface{ Provision([]images.Unmapped) }
 }

@@ -1,0 +1,220 @@
+// Package prewarm requests rewritten images through their pull-through cache
+// in the background, so the cache holds them before the first install.
+package prewarm
+
+import (
+	"bytes"
+	"context"
+	"expvar"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+)
+
+// Counters of pre-warmed image references.
+var (
+	prewarmRequests = expvar.NewInt("prewarm_requests")
+	prewarmFailures = expvar.NewInt("prewarm_failures")
+	prewarmDropped  = expvar.NewInt("prewarm_dropped")
+)
+
+const (
+	// prewarmQueue bounds the references waiting for a worker.
+	prewarmQueue = 1024
+	// prewarmTimeout bounds the work for one reference, blobs included.
+	prewarmTimeout = 10 * time.Minute
+	// warmedFor is how long a warmed reference is not requested again.
+	warmedFor = 10 * time.Minute
+	// maxWarmed bounds the set of recently warmed references.
+	maxWarmed = 10000
+)
+
+// Config configures a Prewarmer.
+type Config struct {
+	Concurrency int
+	// Blobs also requests the config and layer blobs of every image.
+	Blobs bool
+	// Registry returns how to reach a target registry host: its credentials
+	// and whether it speaks plain HTTP.
+	Registry func(host string) (auth authn.Authenticator, insecure bool)
+	Log      interface{ Printf(string, ...any) }
+}
+
+// Prewarmer requests rewritten images through their targets in the
+// background. Its workers stop with the context it was started with.
+type Prewarmer struct {
+	cfg   Config
+	queue chan images.Rewritten
+
+	mu      sync.Mutex
+	pending map[string]bool
+	warmed  map[string]time.Time
+}
+
+// New starts cfg.Concurrency workers that stop with ctx.
+func New(ctx context.Context, cfg Config) *Prewarmer {
+	if cfg.Registry == nil {
+		cfg.Registry = func(string) (authn.Authenticator, bool) { return authn.Anonymous, false }
+	}
+	p := &Prewarmer{
+		cfg: cfg, queue: make(chan images.Rewritten, prewarmQueue),
+		pending: map[string]bool{}, warmed: map[string]time.Time{},
+	}
+	for range max(cfg.Concurrency, 1) {
+		go p.work(ctx)
+	}
+	return p
+}
+
+// Enqueue queues references that are not queued or recently warmed already.
+// It never blocks; a reference that does not fit is dropped and counted.
+func (p *Prewarmer) Enqueue(refs []images.Rewritten) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	for _, r := range refs {
+		if p.pending[r.To] || now.Sub(p.warmed[r.To]) < warmedFor {
+			continue
+		}
+		select {
+		case p.queue <- r:
+			p.pending[r.To] = true
+		default:
+			prewarmDropped.Add(1)
+		}
+	}
+}
+
+func (p *Prewarmer) work(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case r := <-p.queue:
+			prewarmRequests.Add(1)
+			wctx, cancel := context.WithTimeout(ctx, prewarmTimeout)
+			err := p.warm(wctx, r)
+			cancel()
+			if err != nil {
+				prewarmFailures.Add(1)
+				p.cfg.Log.Printf("warning: pre-warming %s failed: %v", r.To, err)
+			}
+			p.done(r.To)
+		}
+	}
+}
+
+func (p *Prewarmer) done(key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.pending, key)
+	now := time.Now()
+	if len(p.warmed) >= maxWarmed {
+		for k, t := range p.warmed {
+			if now.Sub(t) >= warmedFor {
+				delete(p.warmed, k)
+			}
+		}
+		if len(p.warmed) >= maxWarmed {
+			clear(p.warmed)
+		}
+	}
+	p.warmed[key] = now
+}
+
+// warmRef is the reference requested for a rewritten image: by tag, or by
+// digest when it has no tag.
+func warmRef(to string) string {
+	repo, tag, digest := images.SplitReference(to)
+	switch {
+	case tag != "":
+		return repo + ":" + tag
+	case digest != "":
+		return repo + "@" + digest
+	}
+	return ""
+}
+
+func (p *Prewarmer) warm(ctx context.Context, r images.Rewritten) error {
+	s := warmRef(r.To)
+	if s == "" {
+		return fmt.Errorf("no tag or digest")
+	}
+	host, _, _ := strings.Cut(s, "/")
+	auth, insecure := p.cfg.Registry(host)
+	var opts []name.Option
+	if insecure {
+		opts = append(opts, name.Insecure)
+	}
+	ref, err := name.ParseReference(s, opts...)
+	if err != nil {
+		return err
+	}
+	// One puller per reference: it shares the token handshake between the
+	// index, its platform manifests and blobs, and is dropped afterwards, as
+	// a long-lived puller keeps every repository it saw.
+	puller, err := remote.NewPuller(remote.WithAuth(auth), remote.WithUserAgent("helm-charts-oci-proxy"))
+	if err != nil {
+		return err
+	}
+	desc, err := puller.Get(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if !desc.MediaType.IsIndex() {
+		return p.blobs(ctx, puller, ref.Context(), desc)
+	}
+	idx, err := v1.ParseIndexManifest(bytes.NewReader(desc.Manifest))
+	if err != nil {
+		return err
+	}
+	for _, m := range idx.Manifests {
+		if !m.MediaType.IsImage() {
+			continue
+		}
+		child, err := puller.Get(ctx, ref.Context().Digest(m.Digest.String()))
+		if err != nil {
+			return err
+		}
+		if err := p.blobs(ctx, puller, ref.Context(), child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// blobs requests the config and layers of an image manifest when blobs are
+// pre-warmed, reading each to its end so the cache stores it.
+func (p *Prewarmer) blobs(ctx context.Context, puller *remote.Puller, repo name.Repository, desc *remote.Descriptor) error {
+	if !p.cfg.Blobs || !desc.MediaType.IsImage() {
+		return nil
+	}
+	m, err := v1.ParseManifest(bytes.NewReader(desc.Manifest))
+	if err != nil {
+		return err
+	}
+	for _, b := range append([]v1.Descriptor{m.Config}, m.Layers...) {
+		l, err := puller.Layer(ctx, repo.Digest(b.Digest.String()))
+		if err != nil {
+			return err
+		}
+		rc, err := l.Compressed()
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(io.Discard, rc)
+		rc.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

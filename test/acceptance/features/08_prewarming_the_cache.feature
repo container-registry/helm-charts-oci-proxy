@@ -1,0 +1,142 @@
+Feature: 8. Pre-warming the cache
+  With PREWARM_IMAGES=true, after a chart is rewritten and served, the proxy requests the manifest of
+  every rewritten image through its target. Pre-warming runs in the background and never delays or
+  fails a chart pull.
+
+  Background:
+    Given the chart repositories of the user guide are served
+    And Harbor has these proxy cache projects:
+      | project    | endpoint | type | url             |
+      | quay-proxy | quay     | quay | https://quay.io |
+    And a Harbor system robot "robot$chartproxy-images" with the permissions project:list and registry:list
+    And Harbor can serve these images:
+      | repository                                         | tag     | platforms |
+      | quay-proxy/jetstack/cert-manager-controller        | v1.17.1 | 2         |
+      | quay-proxy/jetstack/cert-manager-webhook           | v1.17.1 | 1         |
+      | quay-proxy/jetstack/cert-manager-cainjector        | v1.17.1 | 1         |
+      | quay-proxy/jetstack/cert-manager-acmesolver        | v1.17.1 | 1         |
+      | quay-proxy/jetstack/cert-manager-startupapicheck   | v1.17.1 | 1         |
+
+  Scenario: The images of cert-manager end up in the proxy cache project
+    Given the proxy runs with Harbor discovery and PREWARM_IMAGES=true
+    When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
+    Then within 10 seconds the Harbor project "quay-proxy" lists the repositories:
+      """
+      quay-proxy/jetstack/cert-manager-acmesolver
+      quay-proxy/jetstack/cert-manager-cainjector
+      quay-proxy/jetstack/cert-manager-controller
+      quay-proxy/jetstack/cert-manager-startupapicheck
+      quay-proxy/jetstack/cert-manager-webhook
+      """
+    And the repository "jetstack/cert-manager-controller" of the Harbor project "quay-proxy" has an artifact tagged "v1.17.1"
+
+  Scenario: The helm pull returns as fast as without pre-warming
+    Given Harbor's registry answers every request after 3000 ms
+    And the proxy runs with Harbor discovery and PREWARM_IMAGES=true
+    When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
+    Then the pull returned within 2000 ms
+    And within 15 seconds Harbor's registry received GET requests for:
+      """
+      /v2/quay-proxy/jetstack/cert-manager-controller/manifests/v1.17.1
+      """
+
+  Scenario: Every rewritten image is requested by tag, each platform manifest too, with the Harbor credentials
+    Given the proxy runs with Harbor discovery and PREWARM_IMAGES=true
+    When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
+    Then within 10 seconds Harbor's registry received GET requests for:
+      """
+      /v2/quay-proxy/jetstack/cert-manager-controller/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-webhook/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-cainjector/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-acmesolver/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-startupapicheck/manifests/v1.17.1
+      """
+    And within 10 seconds Harbor's registry received a GET for every platform manifest of "quay-proxy/jetstack/cert-manager-controller:v1.17.1"
+    And every manifest request to Harbor's registry was authorized with a token issued to "robot$chartproxy-images"
+    And Harbor's registry received no blob requests
+
+  Scenario: PREWARM_BLOBS=true also requests the layers and config blobs
+    Given the proxy runs with Harbor discovery and PREWARM_IMAGES=true PREWARM_BLOBS=true
+    When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
+    Then within 10 seconds Harbor's registry received GET requests for the blobs of "quay-proxy/jetstack/cert-manager-webhook:v1.17.1"
+    And within 10 seconds Harbor's registry received GET requests for the blobs of "quay-proxy/jetstack/cert-manager-controller:v1.17.1"
+
+  Scenario: With PREWARM_IMAGES=false (default) the same pull leaves the project without repositories
+    Given the proxy runs with Harbor discovery
+    When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
+    Then the annotation "rewritten" is present
+    And after 3 seconds the Harbor project "quay-proxy" lists no repositories
+
+  Scenario: prewarm_requests increases by at least 5, prewarm_failures stays unchanged
+    Given the proxy runs with Harbor discovery and PREWARM_IMAGES=true
+    When I note the counter "prewarm_failures"
+    And I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
+    Then within 10 seconds the counter "prewarm_requests" is at least 5
+    And the counter "prewarm_failures" is unchanged
+
+  Scenario: Requests to a static mirror are anonymous GETs of manifests and, with PREWARM_BLOBS=true, blobs
+    Given the static mirror "mirror.example.com" can serve these images:
+      | repository                                         | tag     | platforms |
+      | quay-proxy/jetstack/cert-manager-controller        | v1.17.1 | 1         |
+      | quay-proxy/jetstack/cert-manager-webhook           | v1.17.1 | 1         |
+      | quay-proxy/jetstack/cert-manager-cainjector        | v1.17.1 | 1         |
+      | quay-proxy/jetstack/cert-manager-acmesolver        | v1.17.1 | 1         |
+      | quay-proxy/jetstack/cert-manager-startupapicheck   | v1.17.1 | 1         |
+    And the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=quay.io=mirror.example.com/quay-proxy PREWARM_IMAGES=true PREWARM_BLOBS=true
+    When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
+    Then within 10 seconds the static mirror received GET requests for:
+      """
+      /v2/quay-proxy/jetstack/cert-manager-controller/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-webhook/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-cainjector/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-acmesolver/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-startupapicheck/manifests/v1.17.1
+      """
+    And within 10 seconds the static mirror received GET requests for the blobs of "quay-proxy/jetstack/cert-manager-controller:v1.17.1"
+    And no request to the static mirror carried an Authorization header
+
+  Scenario: A reference that has only a digest is warmed by digest
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=ghcr.io=mirror.example.com/ghcr-proxy PREWARM_IMAGES=true
+    When I pull "charts.example.com/fixtures/edge" version "0.1.0" through the proxy
+    Then within 10 seconds the static mirror received GET requests for:
+      """
+      /v2/ghcr-proxy/x/digest/manifests/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+      """
+
+  Scenario: Repeated references are requested once
+    Given the proxy runs with Harbor discovery and PREWARM_IMAGES=true
+    When I pull "charts.example.com/fixtures/dupes" version "0.1.0" through the proxy
+    Then within 10 seconds Harbor's registry received GET requests for:
+      """
+      /v2/quay-proxy/jetstack/cert-manager-controller/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-webhook/manifests/v1.17.1
+      """
+    And after 2 seconds Harbor's registry received exactly 1 GET request for "/v2/quay-proxy/jetstack/cert-manager-controller/manifests/v1.17.1"
+
+  Scenario: At most PREWARM_CONCURRENCY requests run at once
+    Given Harbor's registry answers every request after 500 ms
+    And the proxy runs with Harbor discovery and PREWARM_IMAGES=true PREWARM_CONCURRENCY=2
+    When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
+    Then within 15 seconds Harbor's registry received GET requests for:
+      """
+      /v2/quay-proxy/jetstack/cert-manager-controller/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-webhook/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-cainjector/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-acmesolver/manifests/v1.17.1
+      /v2/quay-proxy/jetstack/cert-manager-startupapicheck/manifests/v1.17.1
+      """
+    And at most 2 requests to Harbor's registry ran at the same time
+
+  @harbor @network
+  Scenario: A real Harbor stores the pre-warmed cert-manager images
+    Given the proxy runs with Harbor discovery and PREWARM_IMAGES=true
+    When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
+    Then within 60 seconds the Harbor project "quay-proxy" lists the repositories:
+      """
+      quay-proxy/jetstack/cert-manager-acmesolver
+      quay-proxy/jetstack/cert-manager-cainjector
+      quay-proxy/jetstack/cert-manager-controller
+      quay-proxy/jetstack/cert-manager-startupapicheck
+      quay-proxy/jetstack/cert-manager-webhook
+      """
+    And the repository "jetstack/cert-manager-controller" of the Harbor project "quay-proxy" has an artifact tagged "v1.17.1"

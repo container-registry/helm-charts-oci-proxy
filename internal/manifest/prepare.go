@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/errors"
+	"github.com/opencontainers/go-digest"
 )
 
 // prepareTimeout bounds one shared chart preparation. The work is detached from
@@ -16,16 +18,31 @@ import (
 const prepareTimeout = 2 * time.Minute
 
 func (m *Manifests) manifest(ctx context.Context, repo, target string) (*record, *errors.RegError) {
-	if r := m.lookup(repo, target); r != nil && r.err == nil {
+	if r := m.current(repo, target); r != nil {
 		return r, nil
 	}
 	if err := m.prepare(ctx, repo, target); err != nil {
 		return nil, err
 	}
-	if r := m.lookup(repo, target); r != nil && r.err == nil {
+	if r := m.current(repo, target); r != nil {
 		return r, nil
 	}
 	return nil, resultNotFound(repo, target)
+}
+
+// current returns the prepared record of ref. A version whose record expired
+// is prepared again, so a changed upstream or image mapping reaches it after
+// MANIFEST_CACHE_TTL. A manifest digest resolves until the cleanup after it
+// expired, so a client that resolved the version just before still gets it.
+func (m *Manifests) current(repo, ref string) *record {
+	r := m.lookup(repo, ref)
+	if r == nil || r.err != nil {
+		return nil
+	}
+	if !strings.HasPrefix(ref, string(digest.SHA256)+":") && time.Now().After(r.expires) {
+		return nil
+	}
+	return r
 }
 
 // prepare runs prepareChart once per (repo, reference), however many requests
@@ -97,8 +114,7 @@ func (m *Manifests) prepared(repo, reference string) bool {
 	if reference == "" {
 		return len(m.names(repo)) > 0
 	}
-	r := m.lookup(repo, reference)
-	return r != nil && r.err == nil
+	return m.current(repo, reference) != nil
 }
 
 func (m *Manifests) failed(repo, reference string) *errors.RegError {

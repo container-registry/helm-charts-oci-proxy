@@ -14,9 +14,10 @@ import (
 )
 
 // storeChart builds the OCI manifest of a chart version and stores its record.
-// The layer is streamed from sourceURL, with its dependencies rewritten when
-// rewriteHost is set.
-func (m *Manifests) storeChart(repoKey string, chartVer *repo.ChartVersion, reference string, meta *chart.Metadata, layerDesc ocispec.Descriptor, rewriteHost, sourceURL string) *errors.RegError {
+// layer says where the layer is streamed from and what is substituted in it;
+// its digest and size match layerDesc. extra annotations are added to the
+// manifest.
+func (m *Manifests) storeChart(repoKey string, chartVer *repo.ChartVersion, reference string, meta *chart.Metadata, layerDesc ocispec.Descriptor, layer *blob, extra map[string]string) *errors.RegError {
 	configData, err := json.Marshal(meta)
 	if err != nil {
 		return errors.RegErrInternal(err)
@@ -26,6 +27,10 @@ func (m *Manifests) storeChart(repoKey string, chartVer *repo.ChartVersion, refe
 		Digest:    digest.FromBytes(configData),
 		Size:      int64(len(configData)),
 	}
+	annotations := generateOCIAnnotations(meta, getDeterministicCreatedTimestamp(chartVer))
+	for k, v := range extra {
+		annotations[k] = v
+	}
 	// The same fields, in the same order, that oras.Pack wrote before; the
 	// created annotation is always set, so nothing else is added.
 	manifestJSON, err := json.Marshal(ocispec.Manifest{
@@ -33,13 +38,12 @@ func (m *Manifests) storeChart(repoKey string, chartVer *repo.ChartVersion, refe
 		MediaType:   ocispec.MediaTypeImageManifest,
 		Config:      configDesc,
 		Layers:      []ocispec.Descriptor{layerDesc},
-		Annotations: generateOCIAnnotations(meta, getDeterministicCreatedTimestamp(chartVer)),
+		Annotations: annotations,
 	})
 	if err != nil {
 		return errors.RegErrInternal(err)
 	}
 
-	layer := &blob{digest: layerDesc.Digest, size: layerDesc.Size, urls: []string{sourceURL}, rewriteHost: rewriteHost}
 	d := digest.FromBytes(manifestJSON).String()
 	refs := []string{d}
 	if reference != "" {

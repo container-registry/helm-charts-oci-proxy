@@ -223,3 +223,11 @@ The following URL types are NOT rewritten:
 
 > [!WARNING]
 > Enabling `REWRITE_DEPENDENCIES` modifies the `Chart.yaml` inside the chart tarball, which will break Helm chart signature verification. If you rely on provenance files (`.prov`) or `helm verify`, do not use this feature.
+
+### Image Rewriting
+
+With `REWRITE_IMAGES=true` the proxy rewrites the registry of the container images a chart references in its
+`values.yaml` files and `images` annotations, so they are pulled through a Harbor proxy cache or another registry
+mirror. The mapping comes from `IMAGE_MIRRORS` (for example `quay.io=harbor.example.com/quay-proxy`), from Harbor's
+proxy cache projects (`HARBOR_URL`), or both. Like `REWRITE_DEPENDENCIES` it changes the chart digest. See the
+[image proxying guide](docs/image-proxying.md).

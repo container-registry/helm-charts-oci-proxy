@@ -106,6 +106,13 @@ app:
     # Seconds the proxy lets in-flight requests finish after SIGTERM.
     SHUTDOWN_TIMEOUT: 25
 
+# Extra container environment variables, rendered verbatim after app.env_vars,
+# so they may use valueFrom, for example HARBOR_PASSWORD from a Secret:
+#   - name: HARBOR_PASSWORD
+#     valueFrom:
+#       secretKeyRef: {name: chartproxy-harbor, key: password}
+extraEnv: []
+
 # On termination the pod first sleeps preStopSleepSeconds, so endpoints and
 # ingress controllers stop routing to it, then the proxy gets SIGTERM and drains
 # for SHUTDOWN_TIMEOUT. terminationGracePeriodSeconds defaults to
