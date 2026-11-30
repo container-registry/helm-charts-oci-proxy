@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -243,8 +244,10 @@ func (k *checker) upstreamCheck(j job, freshIndex bool) (*upstream, string, stri
 		}
 		up.file = f.Name()
 	}
+	// A local I/O failure says nothing about the chart; classifying it would
+	// mislabel every chart after it.
 	if err != nil {
-		return up, classUpstream, "keeping the tarball on disk: " + err.Error()
+		log.Fatalf("keeping the upstream tarball on disk: %v", err)
 	}
 	return up, "", ""
 }
@@ -430,7 +433,7 @@ func (k *checker) helmChecks(r *Result, up *upstream, annotations map[string]str
 	if rewritten {
 		upData, err := os.ReadFile(up.file)
 		if err != nil {
-			return ev, fmt.Errorf("upstream tarball: %w", err)
+			log.Fatalf("reading the upstream tarball kept on disk: %v", err)
 		}
 		if err := sameUnrewrittenFiles(upData, data); err != nil {
 			ev.Detail = err.Error()
