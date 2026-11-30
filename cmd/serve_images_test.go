@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/container-registry/helm-charts-oci-proxy/internal/harbor"
+	"github.com/google/go-containerregistry/pkg/authn"
 )
 
 func TestImageConfigDefaults(t *testing.T) {
@@ -99,5 +102,27 @@ func TestImageConfigStaticOnly(t *testing.T) {
 	}
 	if tg, ok := ic.Source.Mapping(t.Context()).Lookup("quay.io"); !ok || tg != "mirror.example.com/q" {
 		t.Errorf("static entry: %+v %v", tg, ok)
+	}
+}
+
+// A static mirror on the Harbor host gets the Harbor credentials however it
+// spells the host (Decision 8).
+func TestRegistryAccessMatchesHarborAuthority(t *testing.T) {
+	hc, err := harbor.NewClient("https://Harbor.example.com", "robot$x", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := registryAccess(hc)
+	for host, want := range map[string]bool{
+		"harbor.example.com":      true,
+		"harbor.example.com:443":  true,
+		"HARBOR.example.com":      true,
+		"harbor.example.com:8443": false,
+		"mirror.example.com":      false,
+	} {
+		a, _ := access(host)
+		if got := a != authn.Anonymous; got != want {
+			t.Errorf("%s: credentials %v, want %v", host, got, want)
+		}
 	}
 }

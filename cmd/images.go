@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/harbor"
@@ -97,17 +98,33 @@ func (c imageConfig) build(ctx context.Context, log harbor.Logger) (*manifest.Im
 	if c.prewarm {
 		ic.Prewarm = prewarm.New(ctx, prewarm.Config{
 			Concurrency: c.prewarmConcurrency, Blobs: c.prewarmBlobs, Log: log,
-			Registry: func(host string) (authn.Authenticator, bool) {
-				if hc != nil && host == hc.Host() {
-					user, pass := hc.Credentials()
-					return &authn.Basic{Username: user, Password: pass}, hc.Insecure()
-				}
-				return authn.Anonymous, false
-			},
+			Registry: registryAccess(hc),
 		})
 	}
 	if c.autoProvision {
 		ic.Provision = harbor.NewProvisioner(ctx, hc, hs, harbor.ProvisionConfig{Allow: c.provisionHosts, AllowPrivate: c.allowPrivate}, log)
 	}
 	return ic, nil
+}
+
+// registryAccess gives pre-warm requests to the Harbor host its credentials,
+// and every other target anonymous access. A static target may spell the
+// Harbor host with another case or with its default port.
+func registryAccess(hc *harbor.Client) func(host string) (authn.Authenticator, bool) {
+	return func(host string) (authn.Authenticator, bool) {
+		if hc != nil && authority(host, hc.Insecure()) == authority(hc.Host(), hc.Insecure()) {
+			user, pass := hc.Credentials()
+			return &authn.Basic{Username: user, Password: pass}, hc.Insecure()
+		}
+		return authn.Anonymous, false
+	}
+}
+
+func authority(host string, insecure bool) string {
+	host = strings.ToLower(host)
+	def := ":443"
+	if insecure {
+		def = ":80"
+	}
+	return strings.TrimSuffix(host, def)
 }
