@@ -18,7 +18,8 @@ func unmappedHosts(hosts ...string) []images.Unmapped {
 	return u
 }
 
-var privateHosts = []string{"169.254.169.254", "10.0.0.1:2375", "127.0.0.1", "[::1]:5000", "localhost:5000", "registry", "svc.cluster.localhost", "8.8.8.8"}
+var privateHosts = []string{"169.254.169.254", "10.0.0.1:2375", "127.0.0.1", "[::1]:5000", "localhost:5000", "registry", "svc.cluster.localhost", "8.8.8.8",
+	"127.1", "0x7f.1", "registry.default.svc", "registry.default.svc.cluster.local", "nas.local", "metadata.google.internal", "router.home.arpa", "box.lan:5000"}
 
 // Hosts come from chart values anyone can publish; creating endpoints for
 // them would let a chart make Harbor connect to internal addresses.
@@ -113,11 +114,22 @@ func TestProvisionerIsBounded(t *testing.T) {
 	if g := runtime.NumGoroutine() - before; g > 50 {
 		t.Errorf("%d goroutines started", g)
 	}
-	p.mu.Lock()
-	n := len(p.attempts)
-	p.mu.Unlock()
-	if n > maxTracked {
-		t.Errorf("%d hosts tracked, want at most %d", n, maxTracked)
+}
+
+// Provision forgets the hosts that did not fit the queue, so only due itself
+// can fill the attempts map; past maxTracked it forgets the oldest host.
+func TestProvisionerAttemptsAreBounded(t *testing.T) {
+	p := &Provisioner{attempts: map[string]time.Time{}}
+	for i := range maxTracked + 10 {
+		if !p.due(fmt.Sprintf("r%d.example.com", i)) {
+			t.Fatalf("host %d not due", i)
+		}
+	}
+	if n := len(p.attempts); n != maxTracked {
+		t.Errorf("%d hosts tracked, want %d", n, maxTracked)
+	}
+	if p.due("r1030.example.com") {
+		t.Error("a host attempted just now is due again")
 	}
 }
 

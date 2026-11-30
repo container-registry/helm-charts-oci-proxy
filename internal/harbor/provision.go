@@ -73,7 +73,7 @@ func (c ProvisionConfig) refusal(host string) string {
 		switch {
 		case net.ParseIP(name) != nil:
 			return "an IP address; set ALLOW_PRIVATE_NETWORKS=true to permit it"
-		case !strings.Contains(name, "."), name == "localhost", strings.HasSuffix(name, ".localhost"):
+		case !strings.Contains(name, "."), name == "localhost", privateSuffix(name), numericTLD(name):
 			return "not a public host name; set ALLOW_PRIVATE_NETWORKS=true to permit it"
 		}
 	}
@@ -93,6 +93,28 @@ func (c ProvisionConfig) refusal(host string) string {
 		return "Azure Container Registry needs per-account credentials"
 	}
 	return ""
+}
+
+// privateSuffixes are domains that never resolve on the public internet but
+// commonly do inside a cluster or a LAN. Harbor resolves the host, not this
+// proxy, so a public name that resolves to a private address is left to the
+// AUTO_PROVISION_HOSTS allowlist.
+var privateSuffixes = []string{".localhost", ".local", ".internal", ".svc", ".lan", ".home.arpa", ".localdomain"}
+
+func privateSuffix(name string) bool {
+	for _, s := range privateSuffixes {
+		if strings.HasSuffix(name, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// numericTLD catches IPv4 shorthands such as 127.1 or 0x7f.1, which
+// net.ParseIP rejects but some resolvers accept. No TLD is numeric.
+func numericTLD(name string) bool {
+	tld := name[strings.LastIndex(name, ".")+1:]
+	return tld != "" && strings.Trim(tld, "0123456789") == ""
 }
 
 // Provisioner creates a Harbor proxy cache for every allowed upstream host
