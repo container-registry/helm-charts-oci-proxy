@@ -6,7 +6,7 @@ Feature: 3. Harbor proxy cache integration
     Given the chart repositories of the user guide are served
     And Harbor has these proxy cache projects:
       | project    | endpoint | type | url             |
-      | quay-proxy | quay     | quay | https://quay.io |
+      | quay-proxy | quay     | docker-registry | https://quay.io |
     And a Harbor system robot "robot$chartproxy-images" with the permissions project:list and registry:list
 
   Scenario: The mapping is read from Harbor, with IMAGE_MIRRORS unset

@@ -77,7 +77,7 @@ Feature: 4. Inspecting what was rewritten
   Scenario: harbor_mapping_errors is published with Harbor discovery
     Given Harbor has these proxy cache projects:
       | project    | endpoint | type | url             |
-      | quay-proxy | quay     | quay | https://quay.io |
+      | quay-proxy | quay     | docker-registry | https://quay.io |
     And a Harbor system robot "robot$chartproxy-images" with the permissions project:list and registry:list
     And the proxy runs with Harbor discovery
     When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy

@@ -197,11 +197,15 @@ wins.
    ```bash
    H=https://harbor.example.com; A="admin:<admin password>"
    curl -fsu "$A" -X POST "$H/api/v2.0/registries" -H 'Content-Type: application/json' \
-     -d '{"name":"quay","type":"quay","url":"https://quay.io","insecure":false}'
+     -d '{"name":"quay","type":"docker-registry","url":"https://quay.io","insecure":false}'
    QUAY_ID=$(curl -fsu "$A" "$H/api/v2.0/registries?q=name%3Dquay" | jq '.[0].id')
    curl -fsu "$A" -X POST "$H/api/v2.0/projects" -H 'Content-Type: application/json' \
      -d "{\"project_name\":\"quay-proxy\",\"registry_id\":$QUAY_ID,\"metadata\":{\"public\":\"true\"}}"
    ```
+
+   Use type `docker-registry` for quay.io: Harbor has a `quay` adapter, but it is not in
+   `PERMITTED_REGISTRY_TYPES_FOR_PROXY_CACHE`, so creating the project fails with
+   `unsupported registry type quay`.
 
    Repeat for other upstreams, for example `docker-hub` / `https://hub.docker.com` as `dockerhub-proxy`, or
    `docker-registry` / `https://registry.k8s.io` as `k8s-proxy`. The `hub.docker.com` endpoint URL folds into
@@ -567,7 +571,7 @@ discovered and does not appear in either annotation.
 for upstream pulls and works even if the upstream is unreachable later.
 
 **Prerequisites:** the setup of chapter 3. The proxy cache projects are public, or `HARBOR_USERNAME` has pull
-access to them; the chapter 3 robot (`project:list`, `registry:list`) can pull from public projects only. Add `repository:pull` for all projects to the robot when pre-warming private projects.
+access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pull at all, not even from public projects: a robot gets only the permissions it was given. Add `repository:pull` on all projects to the robot when `PREWARM_IMAGES=true`. Without it every pre-warm request fails with `UNAUTHORIZED`.
 
 ### Behaviour
 

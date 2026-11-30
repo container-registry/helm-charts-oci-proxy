@@ -23,7 +23,7 @@ Feature: 11. Limitations and troubleshooting
   Scenario: A mapping change gives a new digest on the next preparation of the same version
     Given Harbor has these proxy cache projects:
       | project    | endpoint | type | url             |
-      | quay-proxy | quay     | quay | https://quay.io |
+      | quay-proxy | quay     | docker-registry | https://quay.io |
     And a Harbor system robot "robot$chartproxy-images" with the permissions project:list and registry:list
     And the proxy runs with Harbor discovery and IMAGE_MAPPING_TTL=1 MANIFEST_CACHE_TTL=1
     When I fetch the manifest of "charts.jetstack.io/cert-manager" version "1.17.1"
@@ -32,7 +32,7 @@ Feature: 11. Limitations and troubleshooting
     When the project "quay-proxy" is deleted in Harbor
     And Harbor has these proxy cache projects:
       | project       | endpoint | type | url             |
-      | quay-mirror-2 | quay     | quay | https://quay.io |
+      | quay-mirror-2 | quay     | docker-registry | https://quay.io |
     And I wait 3 seconds
     And I fetch the manifest of "charts.jetstack.io/cert-manager" version "1.17.1"
     Then the annotation "rewritten" contains an entry to "harbor.example.com/quay-mirror-2/jetstack/cert-manager-controller:v1.17.1"
@@ -41,7 +41,7 @@ Feature: 11. Limitations and troubleshooting
   Scenario: A chart already served keeps a verifiable blob after the mapping changed
     Given Harbor has these proxy cache projects:
       | project    | endpoint | type | url             |
-      | quay-proxy | quay     | quay | https://quay.io |
+      | quay-proxy | quay     | docker-registry | https://quay.io |
     And a Harbor system robot "robot$chartproxy-images" with the permissions project:list and registry:list
     And the proxy runs with Harbor discovery and IMAGE_MAPPING_TTL=1 MANIFEST_CACHE_TTL=60
     When I fetch the manifest of "charts.jetstack.io/cert-manager" version "1.17.1"
@@ -64,7 +64,7 @@ Feature: 11. Limitations and troubleshooting
   Scenario: Harbor proxy_cache_filter_pattern is ignored
     Given Harbor has these proxy cache projects:
       | project    | endpoint | type | url             |
-      | quay-proxy | quay     | quay | https://quay.io |
+      | quay-proxy | quay     | docker-registry | https://quay.io |
     And the Harbor project "quay-proxy" has proxy_cache_filter_pattern "jetstack/cert-manager-controller"
     And a Harbor system robot "robot$chartproxy-images" with the permissions project:list and registry:list
     And the proxy runs with Harbor discovery

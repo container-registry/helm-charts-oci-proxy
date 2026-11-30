@@ -46,7 +46,9 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 	})
 	sc.Step(`^a Harbor system robot "([^"]*)" with the permissions project:list and registry:list$`, func(name string) error {
 		if w.fake == nil {
-			if w.harbor.robotUser != name {
+			// The robot name prefix is per instance (ROBOT_NAME_PREFIX, e.g. "bot_").
+			_, base, _ := strings.Cut(name, "$")
+			if !strings.HasSuffix(w.harbor.robotUser, base) {
 				return fmt.Errorf("ACCEPTANCE_HARBOR_ROBOT_NAME is %q, the scenario expects %q", w.harbor.robotUser, name)
 			}
 			return nil
@@ -296,22 +298,26 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 		}
 		return nil
 	})
-	sc.Step(`^the repository "([^"]*)" of the Harbor project "([^"]*)" has an artifact tagged "([^"]*)"$`, func(repo, project, tag string) error {
+	// A real Harbor stores an index only after every platform manifest it lists
+	// is cached, re-checking every 20s (harbor src/controller/proxy/manifestcache.go).
+	sc.Step(`^within (\d+) seconds the repository "([^"]*)" of the Harbor project "([^"]*)" has an artifact tagged "([^"]*)"$`, func(sec int, repo, project, tag string) error {
 		path := fmt.Sprintf("/api/v2.0/projects/%s/repositories/%s/artifacts?with_tag=true",
 			url.PathEscape(project), url.PathEscape(url.PathEscape(repo)))
-		items, err := w.harbor.list(path, w.harbor.adminUser, w.harbor.adminPass)
-		if err != nil {
-			return err
-		}
-		for _, a := range items {
-			tags, _ := a["tags"].([]any)
-			for _, t := range tags {
-				if m, _ := t.(map[string]any); m["name"] == tag {
-					return nil
+		return within(time.Duration(sec)*time.Second, func() error {
+			items, err := w.harbor.list(path, w.harbor.adminUser, w.harbor.adminPass)
+			if err != nil {
+				return err
+			}
+			for _, a := range items {
+				tags, _ := a["tags"].([]any)
+				for _, t := range tags {
+					if m, _ := t.(map[string]any); m["name"] == tag {
+						return nil
+					}
 				}
 			}
-		}
-		return fmt.Errorf("%s/%s has no artifact tagged %s: %v", project, repo, tag, items)
+			return fmt.Errorf("%s/%s has %d artifacts, none tagged %s", project, repo, len(items), tag)
+		})
 	})
 
 	seed := func(reg *recordingRegistry, t *godog.Table) error {

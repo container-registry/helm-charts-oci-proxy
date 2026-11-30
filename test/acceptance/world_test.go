@@ -100,7 +100,10 @@ func (w *world) setUp(s *godog.Scenario) error {
 	w.mirrorSrv = startTLSServer(w.mirror)
 	w.connect.route(hostMirror, w.mirrorSrv)
 	if w.tags["@harbor"] {
-		w.harbor, err = realHarborFromEnv(w.upstreamClient())
+		if w.harbor, err = realHarborFromEnv(w.upstreamClient()); err != nil {
+			return err
+		}
+		w.harbor.preexisting, err = w.harbor.names()
 		return err
 	}
 	w.fake = newFakeHarbor()
@@ -112,6 +115,11 @@ func (w *world) setUp(s *godog.Scenario) error {
 
 func (w *world) tearDown() {
 	w.stopProxy()
+	if w.fake == nil && w.harbor != nil && w.harbor.preexisting != nil {
+		if err := w.harbor.cleanUp(); err != nil {
+			fmt.Printf("cleaning up Harbor: %v\n", err)
+		}
+	}
 	if w.harborSrv != nil {
 		w.harborSrv.Close()
 		w.fake.reg.close()

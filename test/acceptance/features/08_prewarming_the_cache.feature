@@ -7,7 +7,7 @@ Feature: 8. Pre-warming the cache
     Given the chart repositories of the user guide are served
     And Harbor has these proxy cache projects:
       | project    | endpoint | type | url             |
-      | quay-proxy | quay     | quay | https://quay.io |
+      | quay-proxy | quay     | docker-registry | https://quay.io |
     And a Harbor system robot "robot$chartproxy-images" with the permissions project:list and registry:list
     And Harbor can serve these images:
       | repository                                         | tag     | platforms |
@@ -28,7 +28,7 @@ Feature: 8. Pre-warming the cache
       quay-proxy/jetstack/cert-manager-startupapicheck
       quay-proxy/jetstack/cert-manager-webhook
       """
-    And the repository "jetstack/cert-manager-controller" of the Harbor project "quay-proxy" has an artifact tagged "v1.17.1"
+    And within 180 seconds the repository "jetstack/cert-manager-controller" of the Harbor project "quay-proxy" has an artifact tagged "v1.17.1"
 
   Scenario: The helm pull returns as fast as without pre-warming
     Given Harbor's registry answers every request after 3000 ms
@@ -129,9 +129,9 @@ Feature: 8. Pre-warming the cache
 
   @harbor @network
   Scenario: A real Harbor stores the pre-warmed cert-manager images
-    Given the proxy runs with Harbor discovery and PREWARM_IMAGES=true
+    Given the proxy runs with Harbor discovery and PREWARM_IMAGES=true PREWARM_BLOBS=true
     When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy
-    Then within 60 seconds the Harbor project "quay-proxy" lists the repositories:
+    Then within 300 seconds the Harbor project "quay-proxy" lists the repositories:
       """
       quay-proxy/jetstack/cert-manager-acmesolver
       quay-proxy/jetstack/cert-manager-cainjector
@@ -139,4 +139,3 @@ Feature: 8. Pre-warming the cache
       quay-proxy/jetstack/cert-manager-startupapicheck
       quay-proxy/jetstack/cert-manager-webhook
       """
-    And the repository "jetstack/cert-manager-controller" of the Harbor project "quay-proxy" has an artifact tagged "v1.17.1"

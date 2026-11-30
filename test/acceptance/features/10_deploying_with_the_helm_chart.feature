@@ -57,7 +57,7 @@ Feature: 10. Deploying with the Helm chart
   Scenario: The rendered environment with Harbor discovery serves the chapter 2 lines
     Given Harbor has these proxy cache projects:
       | project    | endpoint | type | url             |
-      | quay-proxy | quay     | quay | https://quay.io |
+      | quay-proxy | quay     | docker-registry | https://quay.io |
     And a Harbor system robot "robot$chartproxy-images" with the permissions project:list and registry:list
     When I render the proxy's own Helm chart with these values:
       """

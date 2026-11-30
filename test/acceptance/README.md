@@ -25,7 +25,7 @@ or pending steps fail. Tags come from `-godog.tags`, else `ACCEPTANCE_TAGS`, els
 |---|---|
 | none | hermetic; runs everywhere, no network |
 | `@network` | real upstreams, for example cert-manager 1.17.1 from `charts.jetstack.io` (exact line numbers of chapter 6) |
-| `@harbor` | a real Harbor instead of the fake; needs `ACCEPTANCE_HARBOR_URL`, `ACCEPTANCE_HARBOR_ADMIN_USERNAME`, `ACCEPTANCE_HARBOR_ADMIN_PASSWORD`, `ACCEPTANCE_HARBOR_ROBOT_NAME`, `ACCEPTANCE_HARBOR_ROBOT_SECRET` (robot with `project:list`, `registry:list`). Steps that arrange state only a fake allows fail with a clear error there. |
+| `@harbor` | a real Harbor instead of the fake; needs `ACCEPTANCE_HARBOR_URL`, `ACCEPTANCE_HARBOR_ADMIN_USERNAME`, `ACCEPTANCE_HARBOR_ADMIN_PASSWORD`, `ACCEPTANCE_HARBOR_ROBOT_NAME`, `ACCEPTANCE_HARBOR_ROBOT_SECRET` (system robot with `project:list`, `registry:list`, and `repository:pull` on all projects for the pre-warm scenario; any robot name prefix). Steps that arrange state only a fake allows fail with a clear error there. |
 
 ## Harness
 

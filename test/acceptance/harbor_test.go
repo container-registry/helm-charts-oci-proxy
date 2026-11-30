@@ -5,6 +5,7 @@ package acceptance
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -335,6 +336,13 @@ var harborRegistryTypes = map[string]bool{
 	"harbor": true, "aws-ecr": true, "azure-acr": true, "gitlab": true, "jfrog-artifactory": true,
 }
 
+// proxyCacheTypes is PERMITTED_REGISTRY_TYPES_FOR_PROXY_CACHE as the
+// container-registry fork ships it; quay is compiled in but not permitted.
+var proxyCacheTypes = map[string]bool{
+	"docker-hub": true, "harbor": true, "azure-acr": true, "ali-acr": true, "aws-ecr": true,
+	"google-gcr": true, "docker-registry": true, "github-ghcr": true, "jfrog-artifactory": true,
+}
+
 func (h *fakeHarbor) createRegistry(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	var req hRegistry
@@ -385,12 +393,18 @@ func (h *fakeHarbor) createProject(w http.ResponseWriter, r *http.Request) {
 		p.Metadata[k] = fmt.Sprint(v)
 	}
 	if req.RegistryID != nil && *req.RegistryID != 0 {
-		found := false
-		for _, reg := range h.registries {
-			found = found || reg.ID == *req.RegistryID
+		var reg *hRegistry
+		for _, r := range h.registries {
+			if r.ID == *req.RegistryID {
+				reg = r
+			}
 		}
-		if !found {
+		if reg == nil {
 			harborError(w, http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("registry %d not found", *req.RegistryID))
+			return
+		}
+		if !proxyCacheTypes[reg.Type] {
+			harborError(w, http.StatusBadRequest, "BAD_REQUEST", "bad request: unsupported registry type "+reg.Type)
 			return
 		}
 		p.RegistryID = *req.RegistryID
@@ -452,6 +466,9 @@ type harborAPI struct {
 	adminUser, adminPass string
 	robotUser, robotPass string
 	client               *http.Client
+	// preexisting holds the project and registry names a real Harbor had
+	// before the scenario, so tearDown removes only what the scenario made.
+	preexisting map[string]bool
 }
 
 func realHarborFromEnv(client *http.Client) (*harborAPI, error) {
@@ -599,4 +616,74 @@ func (a *harborAPI) deleteProject(name string) error {
 		return fmt.Errorf("delete project %s: %d %s", name, status, body)
 	}
 	return nil
+}
+
+func (a *harborAPI) names() (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, kind := range []string{"projects", "registries"} {
+		items, err := a.list("/api/v2.0/"+kind, a.adminUser, a.adminPass)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range items {
+			out[kind+"/"+fmt.Sprint(it["name"])] = true
+		}
+	}
+	return out, nil
+}
+
+// cleanUp deletes the projects, with their repositories, and then the
+// registry endpoints a scenario created on a real Harbor.
+func (a *harborAPI) cleanUp() error {
+	now, err := a.names()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, kind := range []string{"projects", "registries"} {
+		for key := range now {
+			name, ok := strings.CutPrefix(key, kind+"/")
+			if !ok || a.preexisting[key] {
+				continue
+			}
+			if kind == "projects" {
+				// Proxy cache fills still running re-create repositories after
+				// they are deleted, which makes the project delete fail.
+				errs = append(errs, within(5*time.Minute, func() error { return a.deleteProjectWithRepos(name) }))
+				continue
+			}
+			reg, err := a.findByName("registries", name)
+			if err != nil || reg == nil {
+				errs = append(errs, err)
+				continue
+			}
+			errs = append(errs, a.deleteOK(fmt.Sprintf("/api/v2.0/registries/%v", reg["id"])))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (a *harborAPI) deleteOK(path string) error {
+	status, body, err := a.do(http.MethodDelete, path, a.adminUser, a.adminPass, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("DELETE %s: %d %s", path, status, body)
+	}
+	return nil
+}
+
+func (a *harborAPI) deleteProjectWithRepos(name string) error {
+	repos, err := a.list("/api/v2.0/projects/"+url.PathEscape(name)+"/repositories", a.adminUser, a.adminPass)
+	if err != nil {
+		return err
+	}
+	for _, r := range repos {
+		repo := strings.TrimPrefix(fmt.Sprint(r["name"]), name+"/")
+		if err := a.deleteOK("/api/v2.0/projects/" + url.PathEscape(name) + "/repositories/" + url.PathEscape(url.PathEscape(repo))); err != nil {
+			return err
+		}
+	}
+	return a.deleteOK("/api/v2.0/projects/" + url.PathEscape(name))
 }

@@ -199,8 +199,8 @@ robot sees public projects and its named projects (`server/v2.0/handler/project.
 994-999`). `GET /registries` needs system `registry:list`, `GET /registries/{id}` needs
 `registry:read` (`server/v2.0/handler/registry.go:85,97`); both are grantable to system robots
 (`common/rbac/const.go:180,195-198`). Least privilege: system robot with `project:list` and
-`registry:list`; with `PREWARM_IMAGES=true` and private proxy projects, add `repository:pull` on
-all projects (cover-all project permission), otherwise pre-warm of private projects fails with 401.
+`registry:list`; with `PREWARM_IMAGES=true`, add `repository:pull` on all projects (cover-all project
+permission); a robot is denied pulls even from public projects (verified on Harbor 2.17.0).
 
 ## Milestones
 
@@ -259,6 +259,12 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
 - Harbor `proxy_cache_filter_pattern` (container-registry fork only, harbor `api/v2.0/swagger.yaml`
   ProjectMetadata) can reject repositories a mapping sends to a project. v1 ignores it; a rejected
   pull surfaces at install time. Revisit if used in practice.
+- Harbor index caching (verified on 8gcr.container-registry.dev, Harbor 2.17.0, 2026-11-30): with
+  `PREWARM_BLOBS=false` Harbor stores a platform manifest only after about 200 s; the index follows once all
+  its platform manifests are stored (20 s re-check, up to 400 s, `src/controller/proxy/manifestcache.go`) and
+  is pushed by digest, so it is untagged. The Redis entry for an index (`manifestlist:<repo>:<digest>`, 7 days)
+  survives deletion of the project; a project re-created under the same name serves the index from Redis and
+  never stores it. Harbor bug, not ours; reported separately.
 - Retention: does a pre-warm GET count as a pull for Harbor's `nDaysSinceLastPull`? Verify in M6.
 
 ## Decisions (2026-11-30)

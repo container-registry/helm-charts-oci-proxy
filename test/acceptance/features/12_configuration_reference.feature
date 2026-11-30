@@ -54,7 +54,7 @@ Feature: 12. Configuration reference
   Scenario: HARBOR_URL alone is a mapping source
     Given Harbor has these proxy cache projects:
       | project    | endpoint | type | url             |
-      | quay-proxy | quay     | quay | https://quay.io |
+      | quay-proxy | quay     | docker-registry | https://quay.io |
     And a Harbor system robot "robot$chartproxy-images" with the permissions project:list and registry:list
     When I start the proxy with REWRITE_IMAGES=true HARBOR_URL=https://harbor.example.com HARBOR_USERNAME=robot$chartproxy-images HARBOR_PASSWORD=<robot-secret>
     And I fetch the manifest of "charts.jetstack.io/cert-manager" version "1.17.1"
