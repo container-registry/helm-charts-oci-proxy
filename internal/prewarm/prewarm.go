@@ -20,7 +20,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 )
 
-// Counters of pre-warmed image references.
 var (
 	prewarmRequests = expvar.NewInt("prewarm_requests")
 	prewarmFailures = expvar.NewInt("prewarm_failures")
@@ -60,7 +59,6 @@ func ParseReference(s string) (Reference, error) {
 	return "", fmt.Errorf("must be one of tag, digest, both, got %q", s)
 }
 
-// Config configures a Prewarmer.
 type Config struct {
 	Concurrency int
 	// Blobs also requests the config and layer blobs of every image.

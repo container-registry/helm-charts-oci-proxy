@@ -78,10 +78,8 @@ func redacted(u *url.URL) string {
 // with.
 func (c *Client) Host() string { return c.base.Host }
 
-// Insecure reports whether the Harbor registry is served over plain HTTP.
 func (c *Client) Insecure() bool { return c.base.Scheme == "http" }
 
-// Credentials returns the configured user and password.
 func (c *Client) Credentials() (string, string) { return c.user, c.pass }
 
 // StatusError is a Harbor answer with an unexpected status.

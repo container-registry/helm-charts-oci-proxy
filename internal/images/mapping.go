@@ -24,7 +24,6 @@ func NewMapping(m map[string]string) *Mapping {
 	return out
 }
 
-// Lookup returns the target of a registry host.
 func (s *Mapping) Lookup(host string) (string, bool) {
 	if s == nil {
 		return "", false
@@ -33,7 +32,6 @@ func (s *Mapping) Lookup(host string) (string, bool) {
 	return t, ok
 }
 
-// Len is the number of mapped hosts.
 func (s *Mapping) Len() int {
 	if s == nil {
 		return 0

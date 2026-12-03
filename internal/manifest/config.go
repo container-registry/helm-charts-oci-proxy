@@ -42,7 +42,6 @@ type Config struct {
 	Images *ImageConfig
 }
 
-// ImageConfig configures image rewriting.
 type ImageConfig struct {
 	// Source yields the mapping in effect when a chart is prepared.
 	Source images.Source

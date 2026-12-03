@@ -79,7 +79,6 @@ type Report struct {
 	Unmapped  []Unmapped
 }
 
-// Empty reports whether nothing was found.
 func (r Report) Empty() bool { return len(r.Rewritten) == 0 && len(r.Unmapped) == 0 }
 
 // Resolve turns findings into a report. appVersion returns the appVersion of

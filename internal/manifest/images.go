@@ -16,7 +16,6 @@ const (
 	AnnotationImagesUnmapped  = "io.container-registry.chartproxy.images.unmapped"
 )
 
-// Counters of image references, and of charts whose image rewrite failed.
 var (
 	imagesRewritten      = expvar.NewInt("images_rewritten")
 	imagesUnmapped       = expvar.NewInt("images_unmapped")
