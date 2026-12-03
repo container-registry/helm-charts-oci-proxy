@@ -18,8 +18,8 @@ import (
 	regerrors "github.com/container-registry/helm-charts-oci-proxy/internal/errors"
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
 	"github.com/opencontainers/go-digest"
-	"github.com/sirupsen/logrus"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/sirupsen/logrus"
 )
 
 // switchableSource is a mapping source whose snapshot a test can replace.
