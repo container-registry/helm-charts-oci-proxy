@@ -1,5 +1,7 @@
 package images
 
+import "strings"
+
 // Reasons a reference is listed as unmapped.
 const (
 	ReasonNoMapping        = "no-mapping"
@@ -12,6 +14,10 @@ const (
 	// annotation cannot be rewritten to match its rewritten values; none of
 	// its images is rewritten.
 	ReasonImagesAnnotation = "images-annotation"
+	// ReasonDockerHubRegistry marks a registry-only key naming Docker Hub
+	// without a namespace: an official image needs "library/" in front of a
+	// repository the key does not show.
+	ReasonDockerHubRegistry = "docker-hub-registry-only"
 )
 
 // Finding is one image reference found in a chart, rewritten or not. Its
@@ -53,10 +59,14 @@ func (f Finding) Repositories() (from, to string) {
 	}
 	rest := f.Base
 	if f.HostLen > 0 {
-		rest = f.Base[f.HostLen+1:]
+		// A registry-only finding is the host alone.
+		rest = strings.TrimPrefix(f.Base[f.HostLen:], "/")
 	}
 	if f.Library {
 		rest = "library/" + rest
+	}
+	if rest == "" {
+		return f.Base, f.Target
 	}
 	return f.Base, f.Target + "/" + rest
 }

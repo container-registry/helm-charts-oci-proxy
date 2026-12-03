@@ -31,10 +31,14 @@ func CanonicalHost(host string) string {
 // the rule of go-containerregistry and the Docker CLI.
 func splitHost(ref string) (host, rest string, ok bool) {
 	first, after, found := strings.Cut(ref, "/")
-	if found && (strings.ContainsAny(first, ".:") || first == "localhost") {
+	if found && isHost(first) {
 		return first, after, true
 	}
 	return "", ref, false
+}
+
+func isHost(first string) bool {
+	return strings.ContainsAny(first, ".:") || first == "localhost"
 }
 
 // SplitReference splits "repo[:tag][@digest]" into its parts. A ":" before the

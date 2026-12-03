@@ -106,6 +106,7 @@ func annotation(ctx context.Context, chart *source, v *yaml.Node, dir string, op
 			}
 		}
 	}
+	s.finish()
 	if s.err != nil {
 		return nil, nil
 	}

@@ -71,7 +71,9 @@ func RewriteValues(ctx context.Context, src []byte, dir string, opt Options) (sp
 		return nil, nil, err
 	}
 	s := newScanner(ctx, body, dir, opt)
+	s.rootRegistryKeys(&doc)
 	s.walk(&doc, "")
+	s.finish()
 	if s.err != nil {
 		return nil, nil, s.err
 	}
@@ -93,6 +95,17 @@ type scanner struct {
 	edits    []edit
 	visited  map[*yaml.Node]bool
 	err      error
+	// chartRegistry is set by a registry-only key with a registry value: the
+	// templates prepend it to references without a registry.
+	chartRegistry bool
+	// implicit are rewrites of references without a registry, held back
+	// until the whole file is read; see finish.
+	implicit []implicitRewrite
+}
+
+type implicitRewrite struct {
+	finding int
+	edits   []edit
 }
 
 func newScanner(ctx context.Context, body []byte, dir string, opt Options) *scanner {
@@ -150,6 +163,10 @@ func (s *scanner) walk(n *yaml.Node, key string) {
 			return
 		}
 		s.image(fields, key)
+		if key == "global" {
+			// Istio nests its global values under another key.
+			s.registryOnly(fields["hub"])
+		}
 		for i := 1; i < len(n.Content); i += 2 {
 			s.walk(n.Content[i], n.Content[i-1].Value)
 		}
@@ -375,8 +392,124 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string) bool {
 	}
 	f.Target, f.Library = t, lib
 	s.findings = append(s.findings, f)
-	s.edits = append(s.edits, edits...)
+	if hostText == "" {
+		s.implicit = append(s.implicit, implicitRewrite{finding: len(s.findings) - 1, edits: edits})
+	} else {
+		s.edits = append(s.edits, edits...)
+	}
 	return true
+}
+
+// finish applies the held-back implicit docker.io rewrites, unless the file
+// has a chart-wide registry: ingress-nginx renders
+// global.image.registry/ingress-nginx/controller, and a docker.io target
+// inserted there would double the registry.
+func (s *scanner) finish() {
+	for _, r := range s.implicit {
+		if !s.chartRegistry {
+			s.edits = append(s.edits, r.edits...)
+			continue
+		}
+		f := &s.findings[r.finding]
+		f.Reason, f.Target, f.Library = ReasonImplicitDisabled, "", false
+	}
+	s.implicit = nil
+}
+
+// rootRegistryKeys handles the registry-only keys of the top level and of
+// its global mapping. Only these exact keys hold an image registry: the same
+// names elsewhere mean something else, such as kyverno's
+// config.defaultRegistry, which its policies mutate image references to.
+func (s *scanner) rootRegistryKeys(doc *yaml.Node) {
+	if len(doc.Content) == 0 {
+		return
+	}
+	root := resolve(doc.Content[0])
+	if root == nil || root.Kind != yaml.MappingNode {
+		return
+	}
+	top, err := s.mappingFields(root, 0)
+	if err != nil {
+		s.err = err
+		return
+	}
+	s.registryOnly(top["imageRegistry"])
+	s.registryOnly(top["defaultRegistry"])
+	global := s.mapping(top["global"])
+	if global == nil {
+		return
+	}
+	s.registryOnly(global["imageRegistry"])
+	s.registryOnly(global["registry"])
+	if image := s.mapping(global["image"]); image != nil {
+		s.registryOnly(image["registry"])
+	}
+}
+
+// mapping returns the effective keys of n, nil when n is no mapping.
+func (s *scanner) mapping(n *yaml.Node) map[string]*yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode || s.err != nil {
+		return nil
+	}
+	f, err := s.mappingFields(n, 0)
+	if err != nil {
+		s.err = err
+		return nil
+	}
+	return f
+}
+
+// registryOnly rewrites the host of a key that holds only a registry,
+// host[:port][/path], such as global.imageRegistry. The finding names the
+// registry, not an image, so it is partial.
+func (s *scanner) registryOnly(n *yaml.Node) {
+	v := strScalar(n)
+	if v == nil || v.Value == "" || s.err != nil {
+		return
+	}
+	switch {
+	case strings.Contains(v.Value, "{{"):
+		s.chartRegistry = true
+		s.skip(v.Value, "", ReasonTemplate)
+		return
+	case strings.Contains(v.Value, "://"):
+		return
+	case isBlock(v):
+		s.chartRegistry = true
+		s.skip(strings.TrimSpace(v.Value), "", ReasonBlockScalar)
+		return
+	}
+	h, rest, _ := strings.Cut(v.Value, "/")
+	if !isHost(h) || !ValidHost(h) || rest != "" && !validRepository(v.Value) {
+		return
+	}
+	s.chartRegistry = true
+	f := Finding{Dir: s.dir, Base: v.Value, HostLen: len(h), Host: CanonicalHost(h), Partial: true}
+	t, ok := s.opt.Mapping.Lookup(f.Host)
+	switch {
+	case !ok:
+		f.Reason = ReasonNoMapping
+	case f.Host == DockerHub && rest == "":
+		f.Reason = ReasonDockerHubRegistry
+	}
+	if f.Reason != "" {
+		s.findings = append(s.findings, f)
+		return
+	}
+	e := edit{node: v, k: len(h), repl: t}
+	ok, err := s.text.locate(&e)
+	if err != nil {
+		s.err = err
+		return
+	}
+	if !ok {
+		f.Reason = ReasonEscaped
+		s.findings = append(s.findings, f)
+		return
+	}
+	f.Target = t
+	s.findings = append(s.findings, f)
+	s.edits = append(s.edits, e)
 }
 
 // registryOf returns the node a mapping takes its registry from and whether

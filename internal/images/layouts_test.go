@@ -48,6 +48,32 @@ func runLayoutCases(t *testing.T, tests []layoutCase) {
 	}
 }
 
+// certManager121 is the image layout of cert-manager 1.21: the registry and
+// namespace are top-level keys, each image names only itself.
+const certManager121 = `imageRegistry: quay.io
+imageNamespace: jetstack
+image:
+  # registry: ""
+  name: cert-manager-controller
+  repository: ""
+webhook:
+  image:
+    name: cert-manager-webhook
+    repository: ""
+`
+
+const certManager121Rewritten = `imageRegistry: harbor.example.com/quay-proxy
+imageNamespace: jetstack
+image:
+  # registry: ""
+  name: cert-manager-controller
+  repository: ""
+webhook:
+  image:
+    name: cert-manager-webhook
+    repository: ""
+`
+
 func TestLayoutNameAlias(t *testing.T) {
 	runLayoutCases(t, []layoutCase{
 		{
@@ -77,6 +103,117 @@ func TestLayoutNameAlias(t *testing.T) {
 			in:        "image:\n  name: other\n  repository: ghcr.io/x/y\n  tag: \"1\"\n",
 			want:      "image:\n  name: other\n  repository: harbor.example.com/ghcr-proxy/x/y\n  tag: \"1\"\n",
 			rewritten: []Rewritten{{From: "ghcr.io/x/y:1", To: "harbor.example.com/ghcr-proxy/x/y:1"}},
+		},
+	})
+}
+
+func TestLayoutRegistryOnlyKeys(t *testing.T) {
+	certManagerUnmapped := []Unmapped{
+		{From: "cert-manager-controller:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub},
+		{From: "cert-manager-webhook:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub},
+	}
+	ingressNginx := "global:\n  image:\n    registry: registry.k8s.io\ncontroller:\n  image:\n    # registry: registry.k8s.io\n" +
+		"    image: ingress-nginx/controller\n    tag: \"v1.15.1\"\n"
+	ingressNginxOut := "global:\n  image:\n    registry: harbor.example.com/k8s-proxy\ncontroller:\n  image:\n    # registry: registry.k8s.io\n" +
+		"    image: ingress-nginx/controller\n    tag: \"v1.15.1\"\n"
+	ingressRewritten := []Rewritten{{From: "registry.k8s.io", To: "harbor.example.com/k8s-proxy", Partial: true}}
+	ingressUnmapped := []Unmapped{{From: "ingress-nginx/controller:v1.15.1", Reason: ReasonImplicitDisabled, Host: DockerHub}}
+	istiod := "_internal_defaults_do_not_set:\n  hub: \"\"\n  tag: \"\"\n  image: pilot\n  global:\n    hub: docker.io/istio\n    tag: 1.31.0\n"
+	runLayoutCases(t, []layoutCase{
+		{
+			name:      "cert-manager 1.21: registry from imageRegistry, name never gets docker.io",
+			in:        certManager121,
+			want:      certManager121Rewritten,
+			rewritten: []Rewritten{{From: "quay.io", To: "harbor.example.com/quay-proxy", Partial: true}},
+			unmapped:  certManagerUnmapped,
+		},
+		{
+			name:      "cert-manager 1.21 with implicit registry",
+			in:        certManager121,
+			want:      certManager121Rewritten,
+			implicit:  true,
+			rewritten: []Rewritten{{From: "quay.io", To: "harbor.example.com/quay-proxy", Partial: true}},
+			unmapped:  certManagerUnmapped,
+		},
+		{
+			name:      "linkerd viz: defaultRegistry with a path",
+			in:        "defaultRegistry: cr.l5d.io/linkerd\nmetricsAPI:\n  image:\n    registry: \"\"\n    name: metrics-api\n    tag: \"\"\n",
+			want:      "defaultRegistry: harbor.example.com/l5d-proxy/linkerd\nmetricsAPI:\n  image:\n    registry: \"\"\n    name: metrics-api\n    tag: \"\"\n",
+			rewritten: []Rewritten{{From: "cr.l5d.io/linkerd", To: "harbor.example.com/l5d-proxy/linkerd", Partial: true}},
+			unmapped:  []Unmapped{{From: "metrics-api:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+		},
+		{
+			name:      "dapr: global.registry with a namespace",
+			in:        "global:\n  registry: ghcr.io/dapr\n  tag: '1.19.2'\n",
+			want:      "global:\n  registry: harbor.example.com/ghcr-proxy/dapr\n  tag: '1.19.2'\n",
+			rewritten: []Rewritten{{From: "ghcr.io/dapr", To: "harbor.example.com/ghcr-proxy/dapr", Partial: true}},
+		},
+		{
+			name:      "global.imageRegistry",
+			in:        "global:\n  imageRegistry: quay.io\n",
+			want:      "global:\n  imageRegistry: harbor.example.com/quay-proxy\n",
+			rewritten: []Rewritten{{From: "quay.io", To: "harbor.example.com/quay-proxy", Partial: true}},
+		},
+		{
+			name:      "ingress-nginx: global.image.registry",
+			in:        ingressNginx,
+			want:      ingressNginxOut,
+			rewritten: ingressRewritten,
+			unmapped:  ingressUnmapped,
+		},
+		{
+			name:      "ingress-nginx with implicit registry: the chart-wide registry keeps the bare image unchanged",
+			in:        ingressNginx,
+			want:      ingressNginxOut,
+			implicit:  true,
+			rewritten: ingressRewritten,
+			unmapped:  ingressUnmapped,
+		},
+		{
+			name:      "istio: global.hub nested under another key",
+			in:        istiod,
+			want:      "_internal_defaults_do_not_set:\n  hub: \"\"\n  tag: \"\"\n  image: pilot\n  global:\n    hub: harbor.example.com/dockerhub-proxy/istio\n    tag: 1.31.0\n",
+			implicit:  true,
+			rewritten: []Rewritten{{From: "docker.io/istio", To: "harbor.example.com/dockerhub-proxy/istio", Partial: true}},
+			unmapped:  []Unmapped{{From: "pilot:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+		},
+		{
+			name:     "unmapped registry-only key",
+			in:       "imageRegistry: gcr.io/acme\n",
+			unmapped: []Unmapped{{From: "gcr.io/acme", Reason: ReasonNoMapping, Host: "gcr.io"}},
+		},
+		{
+			name:     "Docker Hub without a namespace cannot get library/",
+			in:       "defaultRegistry: docker.io\n",
+			unmapped: []Unmapped{{From: "docker.io", Reason: ReasonDockerHubRegistry, Host: DockerHub}},
+		},
+		{
+			name:     "templated registry-only key",
+			in:       "global:\n  imageRegistry: \"{{ .Values.mirror }}\"\n",
+			unmapped: []Unmapped{{From: "{{ .Values.mirror }}", Reason: ReasonTemplate}},
+		},
+		{
+			name: "bitnami empty global.imageRegistry",
+			in:   "global:\n  imageRegistry: \"\"\n",
+		},
+		{
+			name: "kyverno config.defaultRegistry is a policy setting, not an image registry",
+			in:   "config:\n  enableDefaultRegistryMutation: true\n  defaultRegistry: docker.io\n",
+		},
+		{
+			name: "external-dns registry: txt",
+			in:   "image:\n  repository: registry.k8s.io/external-dns/external-dns\nregistry: txt\n",
+			want: "image:\n  repository: harbor.example.com/k8s-proxy/external-dns/external-dns\nregistry: txt\n",
+			rewritten: []Rewritten{{From: "registry.k8s.io/external-dns/external-dns:9.9.9",
+				To: "harbor.example.com/k8s-proxy/external-dns/external-dns:9.9.9"}},
+		},
+		{
+			name: "traefik hub map",
+			in:   "hub:\n  enabled: ~\n  token: \"\"\nglobal:\n  hub:\n    enabled: true\n",
+		},
+		{
+			name: "registry-only keys elsewhere are not on the allowlist",
+			in:   "component:\n  imageRegistry: quay.io\n  defaultRegistry: quay.io\nimage:\n  registry: quay.io\nglobal:\n  other:\n    registry: quay.io\n",
 		},
 	})
 }
