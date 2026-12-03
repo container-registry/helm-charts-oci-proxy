@@ -595,8 +595,9 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
 - At most `PREWARM_CONCURRENCY` (default `4`) requests run at once. Repeated references are requested once. The
   queue is bounded; references that do not fit are dropped and counted in `prewarm_dropped`.
 - Pre-warming runs in the background. It never delays or fails a chart pull.
-- A reference that failed is requested again the next time a prepared chart hands it over; a platform that fails
-  does not stop the other platforms of an index.
+- Every preparation of a chart, including the one after `MANIFEST_CACHE_TTL` expired, hands its rewritten
+  references over. A reference that failed is requested again the next time; one that was warmed is not requested
+  again for 10 minutes. A platform that fails does not stop the other platforms of an index.
 
 ### Steps
 

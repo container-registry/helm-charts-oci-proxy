@@ -384,3 +384,33 @@ func TestParseReference(t *testing.T) {
 		}
 	}
 }
+
+// Every preparation of a chart hands its references over again, so repeated
+// Enqueues of a pending or recently warmed reference must not turn into
+// repeated requests.
+func TestPrewarmRepeatedEnqueueRequestsOnce(t *testing.T) {
+	reg, host := newTestRegistry(t)
+	seedImage(t, host+"/proxy/app:v1", 1)
+	reg.delay = 50 * time.Millisecond
+	reg.reset()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := New(ctx, Config{Concurrency: 4, Log: log.New(io.Discard, "", 0)})
+	ref := []images.Rewritten{{To: host + "/proxy/app:v1"}}
+	before := prewarmRequests.Value()
+	for range 50 {
+		p.Enqueue(ref)
+	}
+	waitFor(t, "the reference to be warmed", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return !p.warmed[ref[0].To].IsZero()
+	})
+	for range 50 {
+		p.Enqueue(ref)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := prewarmRequests.Value() - before; got != 1 {
+		t.Errorf("prewarm_requests grew by %d, want 1", got)
+	}
+}

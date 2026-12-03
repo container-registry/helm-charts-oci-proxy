@@ -52,13 +52,12 @@ func imageAnnotations(r images.Report) map[string]string {
 }
 
 // maxImageReports bounds the remembered reports; past it the table starts
-// over, which only repeats a log line and a pre-warm.
+// over, which only repeats a log line and the counters.
 const maxImageReports = 16384
 
 // reportChanged records the report of a chart version and reports whether it
 // differs from the one recorded before. A version is prepared again every
-// MANIFEST_CACHE_TTL; an unchanged result needs no second log line or
-// pre-warm.
+// MANIFEST_CACHE_TTL; an unchanged result needs no second log line.
 func (m *Manifests) reportChanged(key string, r images.Report) bool {
 	a := imageAnnotations(r)
 	// A digest keeps an entry small however many images a chart has.
@@ -76,9 +75,10 @@ func (m *Manifests) reportChanged(key string, r images.Report) bool {
 }
 
 // imagesPrepared counts and logs the images of a prepared chart, one line per
-// chart, and hands them to pre-warming, all only when the result changed since
-// the version was last prepared. Unmapped hosts always go to provisioning,
-// which spaces its own retries.
+// chart, only when the result changed since the version was last prepared.
+// Pre-warming and provisioning see every preparation, so a failed attempt is
+// retried; the Prewarmer skips references pending or recently warmed, and
+// provisioning spaces its own retries.
 func (m *Manifests) imagesPrepared(repoKey, version string, r images.Report) {
 	if r.Empty() {
 		return
@@ -87,13 +87,13 @@ func (m *Manifests) imagesPrepared(repoKey, version string, r images.Report) {
 	if ic.Provision != nil && len(r.Unmapped) > 0 {
 		ic.Provision.Provision(r.Unmapped)
 	}
+	if ic.Prewarm != nil && len(r.Rewritten) > 0 {
+		ic.Prewarm.Enqueue(r.Rewritten)
+	}
 	if !m.reportChanged(repoKey+"\x00"+version, r) {
 		return
 	}
 	imagesRewritten.Add(int64(len(r.Rewritten)))
 	imagesUnmapped.Add(int64(len(r.Unmapped)))
 	m.log.Printf("images of %s %s: %d rewritten, %d unmapped", repoKey, version, len(r.Rewritten), len(r.Unmapped))
-	if ic.Prewarm != nil && len(r.Rewritten) > 0 {
-		ic.Prewarm.Enqueue(r.Rewritten)
-	}
 }

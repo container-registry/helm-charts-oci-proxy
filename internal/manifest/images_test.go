@@ -295,7 +295,9 @@ func TestImages_PanicServesImagesUnchanged(t *testing.T) {
 }
 
 // Preparing a version again after MANIFEST_CACHE_TTL with the same result
-// must not log, count or pre-warm its images again.
+// must not log or count its images again. Pre-warming sees every preparation,
+// so a failed pre-warm is retried; the Prewarmer skips what is pending or
+// recently warmed.
 func TestImages_UnchangedReportIsHandledOnce(t *testing.T) {
 	f, src, sink := newImageFixture(t, imageChart(t))
 	f.m.config.CacheTTL = 20 * time.Millisecond
@@ -309,8 +311,11 @@ func TestImages_UnchangedReportIsHandledOnce(t *testing.T) {
 	sink.mu.Lock()
 	rw, um := len(sink.rewritten), len(sink.unmapped)
 	sink.mu.Unlock()
-	if rw != 2 || imagesRewritten.Value()-before != 2 {
-		t.Errorf("handled twice: prewarm %d, images_rewritten +%d", rw, imagesRewritten.Value()-before)
+	if imagesRewritten.Value()-before != 2 {
+		t.Errorf("counted twice: images_rewritten +%d", imagesRewritten.Value()-before)
+	}
+	if rw != 4 {
+		t.Errorf("prewarm saw %d rewritten, want 4: an unchanged report must still be handed over for retries", rw)
 	}
 	// Provisioning spaces its own retries, so it sees every preparation.
 	if um != 4 {
@@ -322,8 +327,11 @@ func TestImages_UnchangedReportIsHandledOnce(t *testing.T) {
 	f.manifest(t, "")
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
-	if len(sink.rewritten) != 4 {
-		t.Errorf("changed mapping not handled: prewarm %d", len(sink.rewritten))
+	if len(sink.rewritten) != 6 || sink.rewritten[4].To != "other.example.com/q/org/top:v1.2.3" {
+		t.Errorf("changed mapping not handled: prewarm %v", sink.rewritten)
+	}
+	if imagesRewritten.Value()-before != 4 {
+		t.Errorf("changed report not counted: images_rewritten +%d", imagesRewritten.Value()-before)
 	}
 }
 

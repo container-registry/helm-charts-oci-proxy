@@ -382,9 +382,11 @@ Architecture review rework (2026-11-30):
 - **YAML memory, measured** (Apple M-series, go1.26): kube-prometheus-stack values.yaml (229 KB) 5.6 ms, 2.7 MB
   and 20.8k allocations per rewrite; a 5 MiB file 123 ms, 69 MB and 434k allocations, 21 MiB live while the
   node tree is held. With `PREPARE_CONCURRENCY=4` that is about 105 MiB at worst, so no extra cap.
-- **Repeated preparations.** A version prepared again with the same result does not log, count or pre-warm
-  again (SHA-256 of the last report per version, 16384 remembered); unmapped hosts still go to provisioning, which spaces its
-  own retries.
+- **Repeated preparations.** A version prepared again with the same result does not log or count again
+  (SHA-256 of the last report per version, 16384 remembered). Every preparation still hands its rewritten
+  references to pre-warming, so a failed pre-warm is retried, and its unmapped hosts to provisioning. Neither
+  storms: a version is prepared at most once per `MANIFEST_CACHE_TTL`, the Prewarmer skips references pending or
+  warmed in the last 10 minutes, and provisioning spaces its own retries.
 - **Private hosts.** Besides Decision 7's IP addresses and single-label hosts, auto-provisioning refuses IPv4
   shorthands (`127.1`, a numeric last label) and the suffixes `.local`, `.internal`, `.svc`, `.lan`,
   `.localdomain`, `.localhost`, `.home.arpa` without `ALLOW_PRIVATE_NETWORKS=true`. Hosts and allowlist patterns
