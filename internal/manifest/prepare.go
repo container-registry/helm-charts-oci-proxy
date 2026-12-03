@@ -24,7 +24,9 @@ func (m *Manifests) manifest(ctx context.Context, repo, target string) (*record,
 	if err := m.prepare(ctx, repo, target); err != nil {
 		return nil, err
 	}
-	if r := m.current(repo, target); r != nil {
+	// The flight just stored the record; with a short MANIFEST_CACHE_TTL it
+	// may already have expired, and preparing again would never end.
+	if r := m.lookup(repo, target); r != nil && r.err == nil {
 		return r, nil
 	}
 	return nil, resultNotFound(repo, target)
@@ -62,7 +64,7 @@ func (m *Manifests) prepare(ctx context.Context, repo, reference string) *errors
 			}
 		}()
 		// A caller that missed just before an earlier flight finished.
-		if m.prepared(repo, reference) {
+		if m.prepared(repo, reference, true) {
 			return nil, nil
 		}
 		if rerr := m.failed(repo, reference); rerr != nil {
@@ -83,8 +85,8 @@ func (m *Manifests) prepare(ctx context.Context, repo, reference string) *errors
 		rerr := m.prepareChart(workCtx, repo, reference)
 		// A version constraint such as 1.0 is stored under the version it
 		// resolved to; without caching the 404, every request would repeat the
-		// download.
-		if rerr == nil && !m.prepared(repo, reference) {
+		// download. What the flight stored counts even if it expired since.
+		if rerr == nil && !m.prepared(repo, reference, false) {
 			rerr = resultNotFound(repo, reference)
 		}
 		if rerr != nil {
@@ -110,11 +112,17 @@ func (m *Manifests) prepare(ctx context.Context, repo, reference string) *errors
 	}
 }
 
-func (m *Manifests) prepared(repo, reference string) bool {
+// prepared reports whether a record is stored for reference; with expiry, an
+// expired one does not count.
+func (m *Manifests) prepared(repo, reference string, expiry bool) bool {
 	if reference == "" {
 		return len(m.names(repo)) > 0
 	}
-	return m.current(repo, reference) != nil
+	if expiry {
+		return m.current(repo, reference) != nil
+	}
+	r := m.lookup(repo, reference)
+	return r != nil && r.err == nil
 }
 
 func (m *Manifests) failed(repo, reference string) *errors.RegError {

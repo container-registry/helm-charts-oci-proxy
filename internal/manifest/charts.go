@@ -148,10 +148,11 @@ func (m *Manifests) prepareChart(ctx context.Context, repo string, reference str
 	// named it with the leading "v" added or removed is aliased to it.
 	if reference != "" && reference != chartVer.Version && toggleV(reference) == chartVer.Version {
 		repoKey := path + "/" + chartVer.Name
-		if m.writeAlias(repoKey, chartVer.Version, reference) {
+		if m.writeAlias(repoKey, chartVer.Version, reference, true) {
 			return nil
 		}
-		defer m.writeAlias(repoKey, chartVer.Version, reference)
+		// The record stored below may expire before this runs.
+		defer m.writeAlias(repoKey, chartVer.Version, reference, false)
 	}
 	reference = chartVer.Version
 

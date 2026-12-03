@@ -146,3 +146,23 @@ func TestHandle_VPrefixAliasIsPreparedAgainAfterExpiry(t *testing.T) {
 		t.Errorf("%d downloads, want 2", n)
 	}
 }
+
+// A record that expires before its flight checks it, here at once, is still
+// the flight's result: the caller gets it instead of a 404, no 404 is cached
+// over it, and the next request prepares the version again.
+func TestHandle_RecordExpiringDuringItsFlightIsServed(t *testing.T) {
+	for _, tag := range []string{"v1.17.1", "1.17.1"} {
+		t.Run(tag, func(t *testing.T) {
+			m, repo, digests, downloads := versionsServer(t, "v1.17.1")
+			m.config.CacheTTL = time.Nanosecond
+			for i := range 2 {
+				if got := layerDigest(t, m, repo, tag); got != digests["v1.17.1"] {
+					t.Fatalf("request %d: layer %s, want %s", i, got, digests["v1.17.1"])
+				}
+			}
+			if n := downloads.Load(); n != 2 {
+				t.Errorf("%d downloads, want 2", n)
+			}
+		})
+	}
+}
