@@ -370,7 +370,7 @@ Where the implementation differs from the text above, and why:
   Harbor target), and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
   without credentials `GET /registries` always fails. `PREWARM_CONCURRENCY` is capped at 256.
 - **Pre-warm.** A reference with both a tag and a digest is warmed as `PREWARM_REFERENCE` says (Decision 10,
-  default by digest); one without tag or digest is a failure. Recently warmed references (10 min) are not queued
+  default by digest); one without tag or digest is warmed as `:latest`, what the runtime pulls. Recently warmed references (10 min) are not queued
   again; a failed one is, by the next chart that hands it over. A failing platform of an index does not stop the
   others. The network code lives in `internal/prewarm`, configured with a
   `func(host) (authn.Authenticator, insecure bool)`; one puller per rewritten reference (shared by its tag and

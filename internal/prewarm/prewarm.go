@@ -165,7 +165,8 @@ func (p *Prewarmer) done(key string, warmed bool) {
 }
 
 // warmRefs lists the references requested for a rewritten image, following
-// mode when it has both a tag and a digest.
+// mode when it has both a tag and a digest. One with neither is requested as
+// latest, which is what a container runtime pulls for it.
 func warmRefs(to string, mode Reference) []string {
 	repo, tag, digest := images.SplitReference(to)
 	switch {
@@ -182,14 +183,11 @@ func warmRefs(to string, mode Reference) []string {
 	case digest != "":
 		return []string{repo + "@" + digest}
 	}
-	return nil
+	return []string{repo + ":latest"}
 }
 
 func (p *Prewarmer) warm(ctx context.Context, r images.Rewritten) error {
 	refs := warmRefs(r.To, p.cfg.Reference)
-	if len(refs) == 0 {
-		return fmt.Errorf("no tag or digest")
-	}
 	host, _, _ := strings.Cut(refs[0], "/")
 	auth, insecure := p.cfg.Registry(host)
 	var opts []name.Option

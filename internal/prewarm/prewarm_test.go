@@ -319,7 +319,7 @@ func TestWarmRefs(t *testing.T) {
 		{"h.example.com:5000/a:1", ReferenceDigest, []string{"h.example.com:5000/a:1"}},
 		{"h.example.com:5000/a@sha256:abc", ReferenceTag, []string{"h.example.com:5000/a@sha256:abc"}},
 		{"h.example.com:5000/a@sha256:abc", ReferenceBoth, []string{"h.example.com:5000/a@sha256:abc"}},
-		{"h.example.com:5000/a", ReferenceBoth, nil},
+		{"h.example.com:5000/a", ReferenceBoth, []string{"h.example.com:5000/a:latest"}},
 	} {
 		if got := warmRefs(tc.in, tc.mode); !slices.Equal(got, tc.want) {
 			t.Errorf("warmRefs(%q, %q) = %q, want %q", tc.in, tc.mode, got, tc.want)
@@ -412,5 +412,30 @@ func TestPrewarmRepeatedEnqueueRequestsOnce(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if got := prewarmRequests.Value() - before; got != 1 {
 		t.Errorf("prewarm_requests grew by %d, want 1", got)
+	}
+}
+
+// A reference without tag or digest is what a chart renders when neither
+// values nor appVersion name a tag; the runtime pulls latest.
+func TestPrewarmWithoutTagRequestsLatest(t *testing.T) {
+	reg, host := newTestRegistry(t)
+	seedImage(t, host+"/proxy/app:latest", 1)
+	reg.reset()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := New(ctx, Config{Concurrency: 1, Log: log.New(io.Discard, "", 0)})
+	failures := prewarmFailures.Value()
+	ref := host + "/proxy/app"
+	p.Enqueue([]images.Rewritten{{To: ref}})
+	waitFor(t, "the reference to be warmed", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return !p.warmed[ref].IsZero()
+	})
+	if !contains(reg.requests(), "GET /v2/proxy/app/manifests/latest") {
+		t.Errorf("requests %q", reg.requests())
+	}
+	if got := prewarmFailures.Value() - failures; got != 0 {
+		t.Errorf("prewarm_failures grew by %d, want 0", got)
 	}
 }

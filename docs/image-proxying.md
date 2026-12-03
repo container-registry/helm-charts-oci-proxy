@@ -598,7 +598,8 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   `repo:1.2@sha256:...`, is requested: `digest` (default) requests the digest, which is what a container
   runtime pulls; `tag` requests the tag; `both` requests the tag and then the digest. After the tag moved
   upstream, `tag` warms an image the runtime never pulls. References with only a tag or only a digest are
-  requested by that one in every mode.
+  requested by that one in every mode; a reference with neither, from a chart without tag and `appVersion`, is
+  requested as `:latest`, which is what the runtime pulls.
 - Requests to targets on the `HARBOR_URL` host authenticate with `HARBOR_USERNAME` / `HARBOR_PASSWORD`. Requests
   to other targets are anonymous.
 - `PREWARM_BLOBS=true`: also requests the layers and config blobs, so Harbor stores the image content, not only
