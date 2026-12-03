@@ -84,10 +84,12 @@ Example, with `quay.io` mapped to `harbor.example.com/quay-proxy`:
   as with rewriting disabled. The manifest digest still differs when the manifest lists unmapped references.
 - A chart in which image rewriting fails is served with its images unchanged, with a warning in the log; with
   `REWRITE_DEPENDENCIES=true` its dependencies are still rewritten. A chart is never refused because of image
-  rewriting. Rewriting fails when `values.yaml` does not parse as YAML, or when one mapping
-  repeats one of the keys `registry`, `repository`, `image`, `tag` or `digest`: which value Helm uses then depends
+  rewriting. Rewriting fails when `values.yaml` does not parse with the proxy's YAML parser although Helm's parses
+  it, or when one mapping repeats one of the keys `registry`, `repository`, `image`, `tag` or `digest`: which value Helm uses then depends
   on its YAML parser, so the proxy does not guess. As a safety net, every file the rewrite changed is parsed again
   with Helm's YAML parser; a file that no longer parses fails the image rewrite of the chart the same way.
+- A chart whose `values.yaml` Helm cannot parse is invalid with or without image rewriting. It is answered with
+  `502` as with `REWRITE_IMAGES=false`, after a single download, and does not count as an image rewrite failure.
 - A rewritten chart has a different digest than the upstream chart.
 
 ## 2. Quick start with a static mirror
@@ -347,7 +349,7 @@ carries the `unmapped` annotation.
 
 With `DIAG_ADDR` set, `/debug/vars` exposes counters of image references: `images_rewritten`, `images_unmapped`,
 and for pre-warming `prewarm_requests`, `prewarm_failures`, `prewarm_dropped` (chapter 8). `image_rewrite_failures`
-counts charts whose rewrite failed, and `harbor_mapping_errors` failed reads of the Harbor mapping:
+counts charts served with their images unchanged because their image rewrite failed, and `harbor_mapping_errors` failed reads of the Harbor mapping:
 
 ```bash
 docker run --rm -d --name chartproxy -p 9000:9000 -p 127.0.0.1:9001:9001 -e DIAG_ADDR=0.0.0.0:9001 \

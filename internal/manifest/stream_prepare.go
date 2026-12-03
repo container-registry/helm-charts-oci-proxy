@@ -98,11 +98,16 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 			return upstreamError("upstream %s response exceeds %d bytes", downloadURL, maxDownloadSize)
 		}
 		if rw != nil {
+			// Only a chart that is served without its image rewrite counts as an
+			// image rewrite failure; one that fails anyway is not valid.
 			if ie, ok := rw.imagesFailed(); ok {
-				imageRewriteFailures.Add(1)
-				m.log.Printf("warning: failed to rewrite the images of %s, serving them unchanged: %v", downloadURL, rw.err)
 				plan.images, plan.imagesDropped = nil, ie.dropped
-				return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, plan)
+				if rerr := m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, plan); rerr != nil {
+					return rerr
+				}
+				imageRewriteFailures.Add(1)
+				m.log.Printf("warning: failed to rewrite the images of %s, serving them unchanged: %v", downloadURL, ie)
+				return nil
 			}
 		}
 		// A chart whose dependencies cannot be rewritten is served as published.

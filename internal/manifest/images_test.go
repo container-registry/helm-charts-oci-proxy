@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	regerrors "github.com/container-registry/helm-charts-oci-proxy/internal/errors"
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
 	"github.com/opencontainers/go-digest"
+	"github.com/sirupsen/logrus"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -413,5 +416,63 @@ func TestImages_UnrewritableImagesAnnotationKeepsValues(t *testing.T) {
 	defer sink.mu.Unlock()
 	if len(sink.rewritten) != 0 {
 		t.Errorf("pre-warmed %v", sink.rewritten)
+	}
+}
+
+// A values.yaml Helm cannot parse makes the chart invalid with or without
+// image rewriting: it is not an image rewrite failure and needs no second
+// download.
+func TestImages_InvalidValuesIsNotAnImageFailure(t *testing.T) {
+	tgz := tarballOf(t, [][2]string{
+		{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
+		{"demo/values.yaml", "image: quay.io/a/b:1\nbroken: [\n"},
+	})
+	f, _, _ := newImageFixture(t, tgz)
+	before := imageRewriteFailures.Value()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v2/"+f.repo+"/manifests/1.0.0", nil)
+	var rerr *regerrors.RegError
+	if err := f.m.Handle(rec, req); !stderrors.As(err, &rerr) || rerr.Status != http.StatusBadGateway {
+		t.Fatalf("got %v, want 502", err)
+	}
+	if got := imageRewriteFailures.Value() - before; got != 0 {
+		t.Errorf("image_rewrite_failures grew by %d, want 0", got)
+	}
+	if n := f.downloads.Load(); n != 1 {
+		t.Errorf("%d downloads, want 1", n)
+	}
+}
+
+// panickingLog panics on the log line of the dependency rewrite, which is not
+// image code.
+type panickingLog struct{ logrus.StdLogger }
+
+func (l panickingLog) Printf(format string, v ...interface{}) {
+	if strings.HasPrefix(format, "debug: rewriting OCI dependency") {
+		panic("dependency rewrite")
+	}
+	l.StdLogger.Printf(format, v...)
+}
+
+// A panic outside the image code is a failure of the rewrite itself, not of
+// the image rewrite: the chart is served as published and not counted.
+func TestImages_PanicOutsideImageCodeIsNotAnImageFailure(t *testing.T) {
+	tgz := tarballOf(t, [][2]string{
+		{"demo/Chart.yaml", chartWithDependency("demo", "oci://registry.example.com/charts")},
+		{"demo/values.yaml", "image: quay.io/a/b:1\n"},
+	})
+	f, _, _ := newImageFixture(t, tgz)
+	f.m.config.RewriteDependencies, f.m.config.ProxyHost = true, "proxy.example.com"
+	f.m.log = panickingLog{f.m.log}
+	before := imageRewriteFailures.Value()
+	_, body := f.manifest(t, "")
+	if d := manifestOf(t, body).Layers[0].Digest; d != digest.FromBytes(tgz) {
+		t.Fatalf("layer %s, want the upstream archive", d)
+	}
+	if got := imageRewriteFailures.Value() - before; got != 0 {
+		t.Errorf("image_rewrite_failures grew by %d, want 0", got)
+	}
+	if n := f.downloads.Load(); n != 2 {
+		t.Errorf("%d downloads, want 2: the rewrite, then the chart as published", n)
 	}
 }

@@ -119,17 +119,12 @@ func (r *rewriteReader) Close() error {
 func rewriteStream(ctx context.Context, src io.ReadCloser, plan rewritePlan, log Logger) *rewriteReader {
 	return streamArchive(src, func(dst io.Writer, src io.Reader) (res rewriteResult, err error) {
 		// The rewrite parses untrusted chart content on its own goroutine,
-		// where a panic would end the process. The chart is then served
-		// without the rewrite that panicked.
+		// where a panic would end the process. The chart is then served as
+		// published; a panic in image code is caught by guardImages first.
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("panic rewriting a chart: %v\n%s", r, debug.Stack())
-				err = fmt.Errorf("panic: %v", r)
-				if plan.images != nil {
-					err = imageError{error: err}
-				} else {
-					err = rewriteError{err}
-				}
+				err = rewriteError{fmt.Errorf("panic: %v", r)}
 			}
 		}()
 		return rewriteChart(ctx, dst, src, plan, log)
@@ -280,9 +275,22 @@ func rewriteChart(ctx context.Context, dst io.Writer, src io.Reader, plan rewrit
 		return bytes.NewReader(content), int64(len(content)), nil
 	})
 	if err == nil && plan.images != nil {
-		err = res.checkAnnotations()
+		err = guardImages(log, res.checkAnnotations)
 	}
 	return res, err
+}
+
+// guardImages runs image code, which parses untrusted chart content. Its
+// panic fails only the image rewrite, so the chart is served with its images
+// unchanged rather than without any rewrite.
+func guardImages(log Logger, f func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("panic rewriting the images of a chart: %v\n%s", r, debug.Stack())
+			err = imageError{error: fmt.Errorf("panic: %v", r)}
+		}
+	}()
+	return f()
 }
 
 // rewriteEntry returns the content of entry i, rewritten when plan applies to
@@ -302,17 +310,23 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 		var splices []images.Splice
 		out := data
 		if plan.images != nil {
-			var found []images.Finding
-			var appVersion string
-			splices, found, appVersion = images.RewriteChartYAML(ctx, data, chartDir, *plan.images)
-			res.findings = append(res.findings, found...)
-			res.appVersions[chartDir] = appVersion
-			out = images.Apply(data, splices)
-			if err := stillParses(hd.Name, out, splices); err != nil {
+			err := guardImages(log, func() error {
+				var found []images.Finding
+				var appVersion string
+				splices, found, appVersion = images.RewriteChartYAML(ctx, data, chartDir, *plan.images)
+				res.findings = append(res.findings, found...)
+				res.appVersions[chartDir] = appVersion
+				out = images.Apply(data, splices)
+				if err := stillParses(hd.Name, out, splices); err != nil {
+					return err
+				}
+				if before := imagesAnnotation(data); before != "" {
+					res.annotations = append(res.annotations, [2]string{before, imagesAnnotation(out)})
+				}
+				return nil
+			})
+			if err != nil {
 				return nil, err
-			}
-			if before := imagesAnnotation(data); before != "" {
-				res.annotations = append(res.annotations, [2]string{before, imagesAnnotation(out)})
 			}
 		}
 		// The dependency rewrite encodes the whole file again, so it
@@ -332,28 +346,45 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 		if err != nil {
 			return nil, err
 		}
-		splices, found, err := rewriteValues(ctx, data, chartDir, *plan.images)
-		if err != nil {
-			return nil, imageError{error: fmt.Errorf("%s: %w", hd.Name, err)}
-		}
-		res.findings = append(res.findings, found...)
-		res.values = append(res.values, found...)
-		if len(splices) == 0 {
-			return data, nil
-		}
-		out := images.Apply(data, splices)
-		if int64(len(out)) > loader.MaxDecompressedFileSize {
-			return nil, imageError{error: fmt.Errorf("%s is larger than the maximum file size %d after rewriting", hd.Name, loader.MaxDecompressedFileSize)}
-		}
-		if err := stillParses(hd.Name, out, splices); err != nil {
-			return nil, err
-		}
-		res.replace[i] = splices
-		return out, nil
+		var out []byte
+		err = guardImages(log, func() (err error) {
+			out, err = rewriteValuesEntry(ctx, res, i, hd.Name, chartDir, data, *plan.images)
+			return err
+		})
+		return out, err
 	case plan.images != nil && strings.HasSuffix(file, ".tgz") && path.Base(dir) == "charts" && isChartDir(path.Dir(dir)):
 		res.findings = append(res.findings, images.Finding{Dir: chartDir, Base: hd.Name, Reason: images.ReasonNestedArchive})
 	}
 	return nil, nil
+}
+
+// rewriteValuesEntry rewrites the images of values.yaml entry i and records
+// its splices and findings in res.
+func rewriteValuesEntry(ctx context.Context, res *rewriteResult, i int, name, chartDir string, data []byte, opt images.Options) ([]byte, error) {
+	splices, found, err := rewriteValues(ctx, data, chartDir, opt)
+	if err != nil {
+		// A file Helm cannot load either makes the chart invalid however its
+		// images are handled; serving it without them would fail the same way.
+		var values map[string]any
+		if yaml.Unmarshal(data, &values) != nil {
+			return data, nil
+		}
+		return nil, imageError{error: fmt.Errorf("%s: %w", name, err)}
+	}
+	res.findings = append(res.findings, found...)
+	res.values = append(res.values, found...)
+	if len(splices) == 0 {
+		return data, nil
+	}
+	out := images.Apply(data, splices)
+	if int64(len(out)) > loader.MaxDecompressedFileSize {
+		return nil, imageError{error: fmt.Errorf("%s is larger than the maximum file size %d after rewriting", name, loader.MaxDecompressedFileSize)}
+	}
+	if err := stillParses(name, out, splices); err != nil {
+		return nil, err
+	}
+	res.replace[i] = splices
+	return out, nil
 }
 
 // imagesAnnotation returns the annotation Bitnami's

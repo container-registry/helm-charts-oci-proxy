@@ -381,8 +381,10 @@ Architecture review rework (2026-11-30):
   visited plus keys copied by merges) and checks the preparation's context. A 615-byte merge chain took 2.2 s
   at depth 22 before; depth 30 now takes under 1 ms, and 2000 merges of a 3000-key mapping fail the budget in
   0.3 s. kube-prometheus-stack 94.2.2 uses 0.04% of the budget, a 5 MiB file 0.93%.
-- **Panics.** A panic in the rewrite goroutine is recovered; the chart is served without the rewrite that
-  panicked and counted in `image_rewrite_failures`.
+- **Panics.** A panic in the rewrite goroutine is recovered. One raised in image code fails the image rewrite:
+  the chart is served with its images unchanged. Any other fails the rewrite itself: the chart is served as
+  published. `image_rewrite_failures` counts a chart only once it was served without its image rewrite, so a
+  chart that is invalid anyway (a `values.yaml` Helm cannot parse) is neither counted nor downloaded twice.
 - **Retained memory.** Records hold splices (offset, old length, replacement) per entry, not rewritten files; a
   blob GET applies them while streaming. For a 2.7 MB values.yaml the record holds under 100 bytes, before
   2.78 MB.
