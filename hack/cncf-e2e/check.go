@@ -666,12 +666,29 @@ func (u *upstream) remove() {
 	}
 }
 
-// rewritableFiles are the only archive entries image rewriting changes.
-var rewritableFiles = map[string]bool{"Chart.yaml": true, "values.yaml": true}
+// rewritable reports whether image rewriting may change an archive entry: the
+// Chart.yaml or values.yaml of the chart's top directory or of a subchart
+// directory, <top>/[charts/<x>/]*, the directories the proxy rewrites.
+func rewritable(name string) bool {
+	parts := strings.Split(name, "/")
+	if len(parts) < 2 || len(parts)%2 != 0 {
+		return false
+	}
+	if base := parts[len(parts)-1]; base != "Chart.yaml" && base != "values.yaml" {
+		return false
+	}
+	for i := 1; i < len(parts)-1; i += 2 {
+		if parts[i] != "charts" {
+			return false
+		}
+	}
+	return true
+}
 
 // sameUnrewrittenFiles reports how a rewritten chart differs from the
-// upstream beyond what image rewriting may change: another file list, or a
-// changed file other than Chart.yaml and values.yaml.
+// upstream beyond what image rewriting may change: another entry list, a
+// changed entry other than a chart directory's Chart.yaml and values.yaml
+// files, or an entry whose type or link target changed.
 func sameUnrewrittenFiles(upstream, served []byte) error {
 	up, err := archiveEntries(upstream)
 	if err != nil {
@@ -682,12 +699,14 @@ func sameUnrewrittenFiles(upstream, served []byte) error {
 		return fmt.Errorf("served archive: %w", err)
 	}
 	var diffs []string
-	for name, b := range up {
+	for name, e := range up {
 		g, ok := got[name]
 		switch {
 		case !ok:
 			diffs = append(diffs, "missing "+name)
-		case !rewritableFiles[path.Base(name)] && !bytes.Equal(b, g):
+		case e.typ != g.typ || e.link != g.link:
+			diffs = append(diffs, "changed "+name)
+		case !(e.typ == tar.TypeReg && rewritable(name)) && !bytes.Equal(e.data, g.data):
 			diffs = append(diffs, "changed "+name)
 		}
 	}
@@ -703,14 +722,20 @@ func sameUnrewrittenFiles(upstream, served []byte) error {
 	return nil
 }
 
-// archiveEntries reads the regular files of a gzipped tar.
-func archiveEntries(tgz []byte) (map[string][]byte, error) {
+type archiveEntry struct {
+	typ  byte
+	link string
+	data []byte
+}
+
+// archiveEntries reads the entries of a gzipped tar by cleaned name.
+func archiveEntries(tgz []byte) (map[string]archiveEntry, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(tgz))
 	if err != nil {
 		return nil, err
 	}
 	tr := tar.NewReader(zr)
-	out := map[string][]byte{}
+	out := map[string]archiveEntry{}
 	for {
 		hd, err := tr.Next()
 		if err == io.EOF {
@@ -719,13 +744,10 @@ func archiveEntries(tgz []byte) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if hd.Typeflag != tar.TypeReg {
-			continue
-		}
 		b, err := io.ReadAll(io.LimitReader(tr, maxBody+1))
 		if err != nil {
 			return nil, err
 		}
-		out[path.Clean(hd.Name)] = b
+		out[path.Clean(hd.Name)] = archiveEntry{typ: hd.Typeflag, link: hd.Linkname, data: b}
 	}
 }
