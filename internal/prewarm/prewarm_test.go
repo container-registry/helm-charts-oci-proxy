@@ -439,3 +439,21 @@ func TestPrewarmWithoutTagRequestsLatest(t *testing.T) {
 		t.Errorf("prewarm_failures grew by %d, want 0", got)
 	}
 }
+
+// A partial entry, such as a registry from a registry-only key or a
+// reference whose tag is a template, names nothing a runtime pulls.
+func TestPrewarmSkipsPartialReferences(t *testing.T) {
+	p := &Prewarmer{cfg: Config{Log: log.New(io.Discard, "", 0)}, queue: make(chan images.Rewritten, prewarmQueue),
+		pending: map[string]bool{}, warmed: map[string]time.Time{}}
+	p.Enqueue([]images.Rewritten{
+		{From: "quay.io", To: "harbor.example.com/quay-proxy", Partial: true},
+		{From: "docker.io/grafana/grafana", To: "harbor.example.com/dockerhub-proxy/grafana/grafana", Partial: true},
+		{From: "quay.io/x/y:1", To: "harbor.example.com/quay-proxy/x/y:1"},
+	})
+	if got := len(p.queue); got != 1 {
+		t.Fatalf("queued %d references, want 1", got)
+	}
+	if r := <-p.queue; r.Partial {
+		t.Errorf("queued the partial reference %+v", r)
+	}
+}

@@ -101,14 +101,14 @@ func New(ctx context.Context, cfg Config) *Prewarmer {
 	return p
 }
 
-// Enqueue queues references that are not queued or recently warmed already.
-// It never blocks; a reference that does not fit is dropped and counted.
+// Enqueue queues references that are not partial, queued or recently warmed
+// already. It never blocks; a reference that does not fit is dropped and counted.
 func (p *Prewarmer) Enqueue(refs []images.Rewritten) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
 	for _, r := range refs {
-		if p.pending[r.To] || now.Sub(p.warmed[r.To]) < warmedFor {
+		if r.Partial || p.pending[r.To] || now.Sub(p.warmed[r.To]) < warmedFor {
 			continue
 		}
 		select {

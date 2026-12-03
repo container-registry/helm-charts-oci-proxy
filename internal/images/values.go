@@ -240,11 +240,20 @@ func (s *scanner) image(fields map[string]*yaml.Node) {
 		regText = regNode.Value
 	}
 
-	for _, n := range []*yaml.Node{regNode, nameNode, tagNode, digestNode} {
+	for _, n := range []*yaml.Node{regNode, nameNode} {
 		if n != nil && strings.Contains(n.Value, "{{") {
 			s.skip(joinRegistry(regText, nameNode.Value), "", ReasonTemplate)
 			return
 		}
+	}
+	// A templated tag or digest does not touch the registry, which is
+	// rewritten; the reference is reported without them.
+	partial := false
+	if tagNode != nil && strings.Contains(tagNode.Value, "{{") {
+		tagNode, partial = nil, true
+	}
+	if digestNode != nil && strings.Contains(digestNode.Value, "{{") {
+		digestNode, partial = nil, true
 	}
 	if strings.Contains(nameNode.Value, "://") || strings.Contains(regText, "://") {
 		return
@@ -267,8 +276,11 @@ func (s *scanner) image(fields map[string]*yaml.Node) {
 		if digestNode != nil {
 			digest = digestNode.Value
 		}
+	} else {
+		partial = false
 	}
-	f := Finding{Dir: s.dir, Base: base, Suffix: suffix(tag, digest), NeedsAppVersion: tag == "" && digest == ""}
+	f := Finding{Dir: s.dir, Base: base, Suffix: suffix(tag, digest), Partial: partial,
+		NeedsAppVersion: tag == "" && digest == "" && !partial}
 
 	var hostText, path string
 	hostNode := regNode

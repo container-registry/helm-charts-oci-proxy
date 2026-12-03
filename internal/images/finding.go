@@ -40,6 +40,9 @@ type Finding struct {
 	Reason string
 	// Host is the canonical registry host; empty for skipped values.
 	Host string
+	// Partial marks a finding that is not a pullable reference, see
+	// Rewritten.Partial.
+	Partial bool
 }
 
 // Repositories returns the reference without tag and digest as written and,
@@ -62,6 +65,10 @@ func (f Finding) Repositories() (from, to string) {
 type Rewritten struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+	// Partial marks an entry that is not a pullable reference: a registry
+	// from a registry-only key, or a repository whose tag or digest is a
+	// template. It is reported but not pre-warmed.
+	Partial bool `json:"-"`
 }
 
 // Unmapped is an entry of the unmapped annotation.
@@ -104,7 +111,7 @@ func Resolve(findings []Finding, appVersion func(dir string) string) Report {
 			continue
 		}
 		_, to := f.Repositories()
-		e := Rewritten{From: from, To: to + suffix}
+		e := Rewritten{From: from, To: to + suffix, Partial: f.Partial}
 		if !seenR[e] {
 			seenR[e] = true
 			r.Rewritten = append(r.Rewritten, e)
