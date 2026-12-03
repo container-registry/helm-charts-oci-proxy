@@ -81,7 +81,7 @@ func TestWorkBudgetFitsRealValues(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := newScanner(t.Context(), src, ".", Options{Mapping: benchMapping})
-		s.walk(&doc)
+		s.walk(&doc, "")
 		if s.err != nil {
 			t.Fatalf("%s: %v", name, s.err)
 		}

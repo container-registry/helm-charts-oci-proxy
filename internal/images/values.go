@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -70,7 +71,7 @@ func RewriteValues(ctx context.Context, src []byte, dir string, opt Options) (sp
 		return nil, nil, err
 	}
 	s := newScanner(ctx, body, dir, opt)
-	s.walk(&doc)
+	s.walk(&doc, "")
 	if s.err != nil {
 		return nil, nil, s.err
 	}
@@ -121,8 +122,9 @@ func resolve(n *yaml.Node) *yaml.Node {
 }
 
 // walk visits every mapping once, also through aliases, so an anchored image
-// is found once however often it is referenced.
-func (s *scanner) walk(n *yaml.Node) {
+// is found once however often it is referenced. key is the key n is the value
+// of, empty for a sequence item and the document.
+func (s *scanner) walk(n *yaml.Node, key string) {
 	n = resolve(n)
 	if n == nil || s.err != nil || s.visited[n] {
 		return
@@ -133,12 +135,12 @@ func (s *scanner) walk(n *yaml.Node) {
 	switch n.Kind {
 	case yaml.DocumentNode:
 		for _, c := range n.Content {
-			s.walk(c)
+			s.walk(c, "")
 		}
 	case yaml.SequenceNode:
 		s.visited[n] = true
 		for _, c := range n.Content {
-			s.walk(c)
+			s.walk(c, "")
 		}
 	case yaml.MappingNode:
 		s.visited[n] = true
@@ -147,9 +149,9 @@ func (s *scanner) walk(n *yaml.Node) {
 			s.err = err
 			return
 		}
-		s.image(fields)
+		s.image(fields, key)
 		for i := 1; i < len(n.Content); i += 2 {
-			s.walk(n.Content[i])
+			s.walk(n.Content[i], n.Content[i-1].Value)
 		}
 	}
 }
@@ -218,18 +220,42 @@ func isBlock(n *yaml.Node) bool {
 	return n != nil && n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0
 }
 
-// image reports the reference a mapping describes, if any: a repository or
-// image string, optionally with registry, tag and digest siblings.
-func (s *scanner) image(fields map[string]*yaml.Node) {
-	nameNode := strScalar(fields["repository"])
-	if nameNode == nil {
+// imageEvidence are the keys that make a mapping with a name key an image.
+var imageEvidence = []string{"registry", "repository", "tag", "digest", "hub"}
+
+// imageLike reports whether a key names an image: "image" or a camelCase
+// key ending in "Image" such as controllerImage.
+func imageLike(key string) bool {
+	if key == "image" {
+		return true
+	}
+	i := len(key) - len("Image")
+	if i < 1 || key[i:] != "Image" {
+		return false
+	}
+	c := key[i-1]
+	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+}
+
+// image reports the reference a mapping describes, if any: a repository,
+// image or name string, optionally with registry, tag and digest siblings.
+// key is the key of the mapping. It returns false when the mapping names no
+// image.
+func (s *scanner) image(fields map[string]*yaml.Node, key string) bool {
+	nameNode, byName := strScalar(fields["repository"]), false
+	if nameNode == nil || nameNode.Value == "" {
 		nameNode = strScalar(fields["image"])
 	}
 	if nameNode == nil || nameNode.Value == "" {
-		return
+		nameNode, byName = strScalar(fields["name"]), true
+		if !imageLike(key) && !slices.ContainsFunc(imageEvidence, func(k string) bool { return fields[k] != nil }) {
+			return false
+		}
 	}
-	_, hasRegistry := fields["registry"]
-	regNode := strScalar(fields["registry"])
+	if nameNode == nil || nameNode.Value == "" {
+		return false
+	}
+	regNode, hasRegistry := registryOf(fields)
 	tagNode := fields["tag"]
 	if _, ok := helmTag(tagNode); !ok {
 		tagNode = nil
@@ -243,7 +269,7 @@ func (s *scanner) image(fields map[string]*yaml.Node) {
 	for _, n := range []*yaml.Node{regNode, nameNode} {
 		if n != nil && strings.Contains(n.Value, "{{") {
 			s.skip(joinRegistry(regText, nameNode.Value), "", ReasonTemplate)
-			return
+			return true
 		}
 	}
 	// A templated tag or digest does not touch the registry, which is
@@ -256,20 +282,20 @@ func (s *scanner) image(fields map[string]*yaml.Node) {
 		digestNode, partial = nil, true
 	}
 	if strings.Contains(nameNode.Value, "://") || strings.Contains(regText, "://") {
-		return
+		return true
 	}
 	if isBlock(nameNode) || isBlock(regNode) {
 		raw := joinRegistry(strings.TrimSpace(regText), strings.TrimSpace(nameNode.Value))
 		if repo, _, _ := SplitReference(raw); validRepository(repo) {
 			s.skip(raw, "", ReasonBlockScalar)
 		}
-		return
+		return true
 	}
 
 	repoPart, tag, digest := SplitReference(nameNode.Value)
 	base := joinRegistry(regText, repoPart)
 	if !validRepository(base) {
-		return
+		return true
 	}
 	if tag == "" && digest == "" {
 		tag, _ = helmTag(tagNode)
@@ -299,19 +325,20 @@ func (s *scanner) image(fields map[string]*yaml.Node) {
 	f.Host = DockerHub
 	if hostText != "" {
 		f.Host = CanonicalHost(hostText)
-	} else if hasRegistry || !s.opt.Implicit {
+	} else if hasRegistry || byName || !s.opt.Implicit {
 		// A sibling registry key, even an empty one, means the templates
 		// compose the registry themselves; prefixing the repository would
-		// double it.
+		// double it. A name key holds only the last part of a reference
+		// unless it starts with a host.
 		f.Reason = ReasonImplicitDisabled
 		s.findings = append(s.findings, f)
-		return
+		return true
 	}
 	t, ok := s.opt.Mapping.Lookup(f.Host)
 	if !ok {
 		f.Reason = ReasonNoMapping
 		s.findings = append(s.findings, f)
-		return
+		return true
 	}
 	lib := f.Host == DockerHub && singleSegment(path)
 	var edits []edit
@@ -338,17 +365,36 @@ func (s *scanner) image(fields map[string]*yaml.Node) {
 		ok, err := s.text.locate(&edits[i])
 		if err != nil {
 			s.err = err
-			return
+			return true
 		}
 		if !ok {
 			f.Reason = ReasonEscaped
 			s.findings = append(s.findings, f)
-			return
+			return true
 		}
 	}
 	f.Target, f.Library = t, lib
 	s.findings = append(s.findings, f)
 	s.edits = append(s.edits, edits...)
+	return true
+}
+
+// registryOf returns the node a mapping takes its registry from and whether
+// the mapping has a registry key at all, even an empty one. Istio names it
+// hub; kyverno falls back to defaultRegistry when registry is empty.
+func registryOf(fields map[string]*yaml.Node) (*yaml.Node, bool) {
+	has := false
+	for _, k := range []string{"registry", "hub", "defaultRegistry"} {
+		v, ok := fields[k]
+		if !ok || k != "registry" && v.Kind != yaml.ScalarNode {
+			continue
+		}
+		has = true
+		if n := strScalar(v); n != nil && n.Value != "" {
+			return n, true
+		}
+	}
+	return strScalar(fields["registry"]), has
 }
 
 // skip records a value that is not rewritten; it has no tag of its own.

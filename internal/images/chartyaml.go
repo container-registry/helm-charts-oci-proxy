@@ -102,7 +102,7 @@ func annotation(ctx context.Context, chart *source, v *yaml.Node, dir string, op
 	for _, item := range doc.Content[0].Content {
 		if item = resolve(item); item != nil && item.Kind == yaml.MappingNode {
 			if img := strScalar(ownFields(item)["image"]); img != nil {
-				s.image(map[string]*yaml.Node{"image": img})
+				s.image(map[string]*yaml.Node{"image": img}, "")
 			}
 		}
 	}

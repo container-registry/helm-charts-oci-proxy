@@ -48,8 +48,70 @@ func runLayoutCases(t *testing.T, tests []layoutCase) {
 	}
 }
 
-// certManager121 is the image layout of cert-manager 1.21: the registry and
-// namespace are top-level keys, each image names only itself.
+func TestLayoutNameAlias(t *testing.T) {
+	runLayoutCases(t, []layoutCase{
+		{
+			name: "linkerd control plane: full reference in name under an image key",
+			in: "proxy:\n  image:\n    name: cr.l5d.io/linkerd/proxy\n    pullPolicy: \"\"\n    version: \"\"\n" +
+				"debugContainer:\n  image:\n    name: cr.l5d.io/linkerd/debug\n",
+			want: "proxy:\n  image:\n    name: harbor.example.com/l5d-proxy/linkerd/proxy\n    pullPolicy: \"\"\n    version: \"\"\n" +
+				"debugContainer:\n  image:\n    name: harbor.example.com/l5d-proxy/linkerd/debug\n",
+			rewritten: []Rewritten{
+				{From: "cr.l5d.io/linkerd/proxy:9.9.9", To: "harbor.example.com/l5d-proxy/linkerd/proxy:9.9.9"},
+				{From: "cr.l5d.io/linkerd/debug:9.9.9", To: "harbor.example.com/l5d-proxy/linkerd/debug:9.9.9"},
+			},
+		},
+		{
+			name: "dapr dashboard: name with a sibling registry",
+			in:   "image:\n  registry: docker.io/daprio\n  name: dashboard\n  tag: \"0.15.0\"\n",
+			want: "image:\n  registry: harbor.example.com/dockerhub-proxy/daprio\n  name: dashboard\n  tag: \"0.15.0\"\n",
+			rewritten: []Rewritten{{From: "docker.io/daprio/dashboard:0.15.0",
+				To: "harbor.example.com/dockerhub-proxy/daprio/dashboard:0.15.0"}},
+		},
+		{
+			name: "name without image evidence is not an image",
+			in:   "extraLabels:\n  name: ghcr.io/x/y\nheaders:\n- name: quay.io/a/b\n  value: c\nimageless:\n  name: quay.io/a/b\n  pullPolicy: Always\n",
+		},
+		{
+			name:      "repository wins over name",
+			in:        "image:\n  name: other\n  repository: ghcr.io/x/y\n  tag: \"1\"\n",
+			want:      "image:\n  name: other\n  repository: harbor.example.com/ghcr-proxy/x/y\n  tag: \"1\"\n",
+			rewritten: []Rewritten{{From: "ghcr.io/x/y:1", To: "harbor.example.com/ghcr-proxy/x/y:1"}},
+		},
+	})
+}
+
+func TestLayoutRegistryAliasesInImageMap(t *testing.T) {
+	runLayoutCases(t, []layoutCase{
+		{
+			name: "istio ztunnel: hub next to image and tag",
+			in:   "_internal_defaults_do_not_set:\n  hub: docker.io/istio\n  tag: 1.31.0-rc.0\n  variant: \"\"\n  image: ztunnel\n",
+			want: "_internal_defaults_do_not_set:\n  hub: harbor.example.com/dockerhub-proxy/istio\n  tag: 1.31.0-rc.0\n  variant: \"\"\n  image: ztunnel\n",
+			rewritten: []Rewritten{{From: "docker.io/istio/ztunnel:1.31.0-rc.0",
+				To: "harbor.example.com/dockerhub-proxy/istio/ztunnel:1.31.0-rc.0"}},
+		},
+		{
+			name: "kyverno: defaultRegistry when registry is null",
+			in:   "image:\n  registry: ~\n  defaultRegistry: ghcr.io\n  repository: \"kyverno/readiness-checker\"\n  tag: v0.1.0\n",
+			want: "image:\n  registry: ~\n  defaultRegistry: harbor.example.com/ghcr-proxy\n  repository: \"kyverno/readiness-checker\"\n  tag: v0.1.0\n",
+			rewritten: []Rewritten{{From: "ghcr.io/kyverno/readiness-checker:v0.1.0",
+				To: "harbor.example.com/ghcr-proxy/kyverno/readiness-checker:v0.1.0"}},
+		},
+		{
+			name:      "kyverno: a set registry wins over defaultRegistry",
+			in:        "image:\n  registry: quay.io\n  defaultRegistry: ghcr.io\n  repository: kyverno/kyverno\n  tag: v1\n",
+			want:      "image:\n  registry: harbor.example.com/quay-proxy\n  defaultRegistry: ghcr.io\n  repository: kyverno/kyverno\n  tag: v1\n",
+			rewritten: []Rewritten{{From: "quay.io/kyverno/kyverno:v1", To: "harbor.example.com/quay-proxy/kyverno/kyverno:v1"}},
+		},
+		{
+			name:     "empty hub keeps implicit docker.io off",
+			in:       "hub: \"\"\nimage: pilot\n",
+			implicit: true,
+			unmapped: []Unmapped{{From: "pilot:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+		},
+	})
+}
+
 func TestLayoutTemplatedTag(t *testing.T) {
 	runLayoutCases(t, []layoutCase{
 		{
