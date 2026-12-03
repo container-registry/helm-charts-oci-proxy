@@ -663,7 +663,9 @@ comma-separated patterns such as `quay.io,*.gcr.io` (`*` matches any characters,
 every host). IP addresses and single-label hosts (`10.0.0.1:2375`, `169.254.169.254`, `localhost:5000`, `registry`),
 IPv4 shorthands such as `127.1`, and names under `.local`, `.internal`, `.svc`, `.lan`, `.localdomain`,
 `.localhost` and `.home.arpa` are refused unless `ALLOW_PRIVATE_NETWORKS=true`, because any chart can name them and
-Harbor would then connect to internal services. The proxy does not resolve host names: Harbor does, later, so a
+Harbor would then connect to internal services. A trailing dot does not get around these checks: `localhost.` and
+`metadata.google.internal.` are refused like the names without it, and a host and its pattern match with or
+without one. The proxy does not resolve host names: Harbor does, later, so a
 public name that resolves to a private address is only kept out by `AUTO_PROVISION_HOSTS`. A refused host is
 logged with the reason and stays unmapped.
 

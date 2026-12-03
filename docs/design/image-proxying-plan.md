@@ -387,7 +387,8 @@ Architecture review rework (2026-11-30):
   own retries.
 - **Private hosts.** Besides Decision 7's IP addresses and single-label hosts, auto-provisioning refuses IPv4
   shorthands (`127.1`, a numeric last label) and the suffixes `.local`, `.internal`, `.svc`, `.lan`,
-  `.localdomain`, `.localhost`, `.home.arpa` without `ALLOW_PRIVATE_NETWORKS=true`. Names are not resolved:
+  `.localdomain`, `.localhost`, `.home.arpa` without `ALLOW_PRIVATE_NETWORKS=true`. Hosts and allowlist patterns
+  are lowercased and lose trailing dots before every check, so `localhost.` is refused too. Names are not resolved:
   Harbor resolves them later, so a check here could not hold, and the allowlist stays the control.
 - **Names.** `rewriteChartYAML` is `rewriteDependencies`; `images.Snapshot` is `images.Mapping` (a host to
   target table, `Source.Mapping`); `Prewarmer.Wait` and `Provisioner.Wait` are gone, the workers stop with the

@@ -143,3 +143,33 @@ func TestParseHostPatterns(t *testing.T) {
 		}
 	}
 }
+
+// A fully qualified name with its trailing dot resolves like the name without
+// it, so it must be refused and allowed the same way.
+func TestRefusalIgnoresTrailingDot(t *testing.T) {
+	open := ProvisionConfig{Allow: []string{"*"}}
+	for _, h := range []string{"localhost.", "LOCALHOST.:5000", "metadata.google.internal.", "foo.svc.", "127.0.0.1.", "127.1.",
+		"registry.", "registry.default.svc.cluster.local.", "localhost.."} {
+		if open.refusal(h) == "" {
+			t.Errorf("%s not refused", h)
+		}
+	}
+	listed := ProvisionConfig{Allow: []string{"quay.io", "*.gcr.io", "ghcr.io:443"}}
+	for _, h := range []string{"quay.io.", "Quay.IO.", "eu.gcr.io.", "ghcr.io.:443"} {
+		if r := listed.refusal(h); r != "" {
+			t.Errorf("%s refused: %s", h, r)
+		}
+	}
+	if r := (ProvisionConfig{Allow: []string{"*"}}).refusal("123456789012.dkr.ecr.us-east-1.amazonaws.com."); !strings.Contains(r, "ECR") {
+		t.Errorf("ECR with a trailing dot: %q", r)
+	}
+	dotted, err := ParseHostPatterns("quay.io.,*.gcr.io.:5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"quay.io", "eu.gcr.io:5000"} {
+		if r := (ProvisionConfig{Allow: dotted}).refusal(h); r != "" {
+			t.Errorf("pattern with a trailing dot does not match %s: %s", h, r)
+		}
+	}
+}

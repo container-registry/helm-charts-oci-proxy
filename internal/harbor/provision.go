@@ -46,9 +46,31 @@ func ParseHostPatterns(s string) ([]string, error) {
 		if _, err := path.Match(p, ""); err != nil || strings.ContainsAny(p, "/ ") {
 			return nil, fmt.Errorf("AUTO_PROVISION_HOSTS pattern %q is not a host pattern such as *.gcr.io", p)
 		}
+		_, p = normalizeHost(p)
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// normalizeHost lowercases host[:port] and drops the trailing dots of a fully
+// qualified name, which resolves like the name without them. It returns the
+// name without port and brackets, and the normalized host[:port].
+func normalizeHost(host string) (name, full string) {
+	h := strings.ToLower(host)
+	name, port := h, ""
+	if hn, p, err := net.SplitHostPort(h); err == nil {
+		name, port = hn, p
+	}
+	name = strings.TrimRight(strings.Trim(name, "[]"), ".")
+	switch {
+	case port != "":
+		full = net.JoinHostPort(name, port)
+	case strings.Contains(name, ":"):
+		full = "[" + name + "]"
+	default:
+		full = name
+	}
+	return name, full
 }
 
 // ProvisionConfig limits which upstream hosts get a proxy cache.
@@ -63,12 +85,7 @@ type ProvisionConfig struct {
 
 // refusal says why a host gets no proxy cache, or "".
 func (c ProvisionConfig) refusal(host string) string {
-	h := strings.ToLower(host)
-	name := h
-	if hn, _, err := net.SplitHostPort(h); err == nil {
-		name = hn
-	}
-	name = strings.Trim(name, "[]")
+	name, h := normalizeHost(host)
 	if !c.AllowPrivate {
 		switch {
 		case net.ParseIP(name) != nil:
