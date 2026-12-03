@@ -143,6 +143,7 @@ func TestMergedStaticWins(t *testing.T) {
 // is not in its images annotation, so a values rewrite whose annotation entry
 // stays as it was, or the other way round, is a conflict.
 func TestAnnotationConflicts(t *testing.T) {
+	const registryOnlyValues = "imageRegistry: quay.io\nimageNamespace: jetstack\nimage:\n  name: c\n  tag: \"1\"\n"
 	const values = "image:\n  registry: docker.io\n  repository: bitnami/valkey\n  tag: \"1\"\n"
 	chartYAML := func(images string) string {
 		return "name: valkey\nversion: 1.0.0\nannotations:\n  images: " + images + "\n"
@@ -163,6 +164,10 @@ func TestAnnotationConflicts(t *testing.T) {
 			values: "image:\n  registry: \"\\x64ocker.io\"\n  repository: bitnami/valkey\n", want: []string{"docker.io/bitnami/valkey"}},
 		{name: "image not listed", chart: chartYAML("|\n    - name: other\n      image: docker.io/bitnami/other:1"), values: values},
 		{name: "unmapped on both sides", chart: chartYAML("|\n    - image: gcr.io/x/y:1"), values: "image: gcr.io/x/y:1\n"},
+		{name: "registry-only key, annotation rewritten", chart: chartYAML("|\n    - name: c\n      image: quay.io/jetstack/c:1"),
+			values: registryOnlyValues},
+		{name: "registry-only key, annotation escaped", chart: chartYAML(`"- name: c\n  image: quay.io/jetstack/c:1\n"`),
+			values: registryOnlyValues, want: []string{"quay.io"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			splices, _, _ := RewriteChartYAML(t.Context(), []byte(tc.chart), "valkey", opt)

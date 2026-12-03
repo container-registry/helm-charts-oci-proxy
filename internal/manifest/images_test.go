@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -474,5 +475,39 @@ func TestImages_PanicOutsideImageCodeIsNotAnImageFailure(t *testing.T) {
 	}
 	if n := f.downloads.Load(); n != 2 {
 		t.Errorf("%d downloads, want 2: the rewrite, then the chart as published", n)
+	}
+}
+
+// A registry-only key is rewritten together with the images annotation,
+// reported as a partial entry and not handed to pre-warming.
+func TestImages_RegistryOnlyKeyIsReportedNotPrewarmed(t *testing.T) {
+	tgz := tarballOf(t, [][2]string{
+		{"cm/Chart.yaml", "apiVersion: v2\nname: cm\nversion: 1.0.0\nappVersion: v1.21.3\nannotations:\n" +
+			"  images: |\n    - name: controller\n      image: quay.io/jetstack/cert-manager-controller:v1.21.3\n"},
+		{"cm/values.yaml", "imageRegistry: quay.io\nimageNamespace: jetstack\nimage:\n  name: cert-manager-controller\n  repository: \"\"\n"},
+	})
+	f, src, sink := newImageFixture(t, tgz)
+	src.set(map[string]string{"quay.io": "harbor.example.com/quay-proxy"})
+	_, body := f.manifest(t, "")
+	man := manifestOf(t, body)
+	var rewritten []images.Rewritten
+	if err := json.Unmarshal([]byte(man.Annotations[AnnotationImagesRewritten]), &rewritten); err != nil {
+		t.Fatalf("rewritten annotation: %v: %q", err, man.Annotations[AnnotationImagesRewritten])
+	}
+	want := []images.Rewritten{
+		{From: "quay.io/jetstack/cert-manager-controller:v1.21.3", To: "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.21.3"},
+		{From: "quay.io", To: "harbor.example.com/quay-proxy"},
+	}
+	if !slices.Equal(rewritten, want) {
+		t.Errorf("rewritten %+v, want %+v", rewritten, want)
+	}
+	_, files := archiveEntries(t, readLayer(t, f, man.Layers[0].Digest))
+	if !strings.HasPrefix(files["cm/values.yaml"], "imageRegistry: harbor.example.com/quay-proxy\n") {
+		t.Errorf("values.yaml %q", files["cm/values.yaml"])
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.rewritten) != 2 || sink.rewritten[1].Partial != true || sink.rewritten[0].Partial {
+		t.Errorf("handed to pre-warming %+v", sink.rewritten)
 	}
 }
