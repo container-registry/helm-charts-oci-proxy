@@ -365,3 +365,53 @@ func TestImages_RewriteThatBreaksYAMLServesImagesUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// A Bitnami chart whose images annotation cannot be rewritten must not have
+// its values rewritten either: common.errors.insecureImages would then fail
+// the install. The chart is served as upstream and every image is reported.
+func TestImages_UnrewritableImagesAnnotationKeepsValues(t *testing.T) {
+	tgz := tarballOf(t, [][2]string{
+		{"valkey/Chart.yaml", "apiVersion: v2\nname: valkey\nversion: 2.2.3\nannotations:\n" +
+			`  images: "- name: valkey\n  image: docker.io/bitnami/valkey:8.0.2\n- name: other\n  image: gcr.io/x/y:1\n"` + "\n"},
+		{"valkey/values.yaml", "image:\n  registry: docker.io\n  repository: bitnami/valkey\n  tag: 8.0.2\n"},
+	})
+	f, src, sink := newImageFixture(t, tgz)
+	src.set(map[string]string{"docker.io": "harbor.example.com/dockerhub-proxy"})
+	before := imageRewriteFailures.Value()
+	_, body := f.manifest(t, "")
+	man := manifestOf(t, body)
+	if man.Layers[0].Digest != digest.FromBytes(tgz) {
+		t.Fatal("layer is not the upstream archive")
+	}
+	if !bytes.Equal(readLayer(t, f, man.Layers[0].Digest), tgz) {
+		t.Fatal("layer bytes differ from upstream")
+	}
+	if a, ok := man.Annotations[AnnotationImagesRewritten]; ok {
+		t.Errorf("rewritten annotation %s", a)
+	}
+	var unmapped []images.Unmapped
+	if err := json.Unmarshal([]byte(man.Annotations[AnnotationImagesUnmapped]), &unmapped); err != nil {
+		t.Fatalf("unmapped annotation: %v: %q", err, man.Annotations[AnnotationImagesUnmapped])
+	}
+	want := map[images.Unmapped]bool{
+		{From: "docker.io/bitnami/valkey:8.0.2", Reason: images.ReasonImagesAnnotation}: true,
+		{From: "gcr.io/x/y:1", Reason: images.ReasonNoMapping}:                          true,
+	}
+	for _, u := range unmapped {
+		if !want[images.Unmapped{From: u.From, Reason: u.Reason}] {
+			t.Errorf("unexpected unmapped entry %+v", u)
+		}
+		delete(want, images.Unmapped{From: u.From, Reason: u.Reason})
+	}
+	if len(want) > 0 {
+		t.Errorf("missing unmapped entries %v in %+v", want, unmapped)
+	}
+	if got := imageRewriteFailures.Value() - before; got != 1 {
+		t.Errorf("image_rewrite_failures grew by %d, want 1", got)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.rewritten) != 0 {
+		t.Errorf("pre-warmed %v", sink.rewritten)
+	}
+}

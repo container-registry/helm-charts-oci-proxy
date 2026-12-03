@@ -117,6 +117,13 @@ without the annotation never call it with a meaningful list. So:
   warning is printed.
 - Adding an annotation where none exists is dropped (non-goal). It was the only reason to hold
   `Chart.yaml` back until `values.yaml` streamed past.
+- An annotation that cannot be rewritten in place (folded, escaped, flow-quoted, unparsable) would
+  break the guard once `values.yaml` is rewritten. After the last entry the rewrite checks, with the
+  guard's substring rule, that every `registry/repository` the published annotation contains is
+  still contained in the rewritten one as the rewritten values render it. If not, the image rewrite
+  fails for the whole archive (it has already streamed, so nothing can be held back), the chart is
+  served as upstream, and every reference it would have rewritten is reported unmapped with reason
+  `images-annotation`.
 
 Ordering facts, for the record: `helm package` writes `Chart.yaml`, `Chart.lock`, `values.yaml`,
 schema, templates, files, then subcharts as **directories** (helm v3.22.1

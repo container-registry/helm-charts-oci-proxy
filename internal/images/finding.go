@@ -8,6 +8,10 @@ const (
 	ReasonEscaped          = "escaped"
 	ReasonTemplate         = "template"
 	ReasonImplicitDisabled = "implicit-registry-disabled"
+	// ReasonImagesAnnotation marks every reference of a chart whose images
+	// annotation cannot be rewritten to match its rewritten values; none of
+	// its images is rewritten.
+	ReasonImagesAnnotation = "images-annotation"
 )
 
 // Finding is one image reference found in a chart, rewritten or not. Its
@@ -36,6 +40,22 @@ type Finding struct {
 	Reason string
 	// Host is the canonical registry host; empty for skipped values.
 	Host string
+}
+
+// Repositories returns the reference without tag and digest as written and,
+// when it was rewritten, as rewritten.
+func (f Finding) Repositories() (from, to string) {
+	if f.Target == "" {
+		return f.Base, ""
+	}
+	rest := f.Base
+	if f.HostLen > 0 {
+		rest = f.Base[f.HostLen+1:]
+	}
+	if f.Library {
+		rest = "library/" + rest
+	}
+	return f.Base, f.Target + "/" + rest
 }
 
 // Rewritten is an entry of the rewritten annotation.
@@ -84,14 +104,8 @@ func Resolve(findings []Finding, appVersion func(dir string) string) Report {
 			}
 			continue
 		}
-		rest := f.Base
-		if f.HostLen > 0 {
-			rest = f.Base[f.HostLen+1:]
-		}
-		if f.Library {
-			rest = "library/" + rest
-		}
-		e := Rewritten{From: from, To: f.Target + "/" + rest + suffix}
+		_, to := f.Repositories()
+		e := Rewritten{From: from, To: to + suffix}
 		if !seenR[e] {
 			seenR[e] = true
 			r.Rewritten = append(r.Rewritten, e)

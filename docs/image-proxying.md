@@ -290,6 +290,7 @@ Reasons in `unmapped`:
 | `escaped` | the registry part contains an escape sequence |
 | `implicit-registry-disabled` | the reference has no registry and `REWRITE_IMPLICIT_REGISTRY=false`, or it has a sibling `registry` key (chapter 7) |
 | `nested-archive` | `from` is a `charts/*.tgz` archive inside the chart; it is passed through unchanged |
+| `images-annotation` | the chart's `images` annotation could not be rewritten to match its rewritten `values.yaml` (chapter 5), so none of the chart's images was rewritten |
 
 An annotation is omitted when its list is empty. With `REWRITE_IMAGES=false` neither is present.
 
@@ -393,6 +394,13 @@ Error: execution error at (valkey/templates/NOTES.txt:214:4):
 
 The proxy rewrites the `images` annotation with the same mapping as `values.yaml`, so rendered images and the
 annotation match again. Charts without an `images` annotation are not given one.
+
+When the annotation cannot be rewritten in place (a folded block, a double-quoted string with escapes, text that is
+not a YAML list), an image that the annotation lists and `values.yaml` rewrites would no longer match. The same holds
+the other way round, for an annotation entry that is rewritten while `values.yaml` spells the image with an escape.
+The proxy then serves the whole chart with its images unchanged, as upstream, and lists each reference it would have
+rewritten in `unmapped` with reason `images-annotation`; `image_rewrite_failures` counts the chart. The check uses
+the guard's own rule: the annotation text must contain the rendered `registry/repository`.
 
 ### Steps
 

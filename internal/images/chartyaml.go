@@ -3,6 +3,7 @@ package images
 import (
 	"bytes"
 	"context"
+	"slices"
 	"sort"
 	"strings"
 
@@ -52,6 +53,29 @@ func RewriteChartYAML(ctx context.Context, src []byte, dir string, opt Options) 
 		return nil, nil, appVersion
 	}
 	return splices, findings, appVersion
+}
+
+// AnnotationConflicts returns the references of values findings that a
+// chart's images annotation lists as published (before) but that it no longer
+// lists the way the rewritten values render them (after). Bitnami's
+// common.errors.insecureImages fails such a chart; like it, the check matches
+// substrings of the annotation text, so it holds for an annotation the
+// rewrite could not parse or locate.
+func AnnotationConflicts(values []Finding, before, after string) []string {
+	var out []string
+	for _, f := range values {
+		from, to := f.Repositories()
+		if from == "" || !strings.Contains(before, from) {
+			continue
+		}
+		if to == "" {
+			to = from
+		}
+		if !strings.Contains(after, to) && !slices.Contains(out, from) {
+			out = append(out, from)
+		}
+	}
+	return out
 }
 
 func ownFields(n *yaml.Node) map[string]*yaml.Node {

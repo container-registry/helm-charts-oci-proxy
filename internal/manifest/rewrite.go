@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
@@ -34,6 +35,9 @@ type rewritePlan struct {
 	proxyHost string
 	// images rewrites image references when set.
 	images *images.Options
+	// imagesDropped is reported when images is nil because the image
+	// rewrite of this chart was dropped.
+	imagesDropped []images.Unmapped
 }
 
 func (p rewritePlan) active() bool { return p.proxyHost != "" || p.images != nil }
@@ -49,6 +53,10 @@ type rewriteResult struct {
 	// appVersion of every chart directory, to resolve their tags.
 	findings    []images.Finding
 	appVersions map[string]string
+	// values are the findings of values.yaml files, and annotations the
+	// images annotation of every Chart.yaml as published and as rewritten.
+	values      []images.Finding
+	annotations [][2]string
 }
 
 func (r rewriteResult) modified() bool { return len(r.replace) > 0 }
@@ -74,9 +82,12 @@ type rewriteError struct{ error }
 
 func (e rewriteError) Unwrap() error { return e.error }
 
-// imageError is a values.yaml whose images cannot be rewritten safely. The
-// chart is then served with its images unchanged.
-type imageError struct{ error }
+// imageError is a chart whose images cannot be rewritten safely. The chart is
+// then served with its images unchanged and dropped reported as unmapped.
+type imageError struct {
+	error
+	dropped []images.Unmapped
+}
 
 func (e imageError) Unwrap() error { return e.error }
 
@@ -86,11 +97,12 @@ func (r *rewriteReader) failed() bool {
 	return stderrors.As(r.err, &re)
 }
 
-// imagesFailed reports whether rewriting the images failed. Call it after
-// Close.
-func (r *rewriteReader) imagesFailed() bool {
+// imagesFailed returns the failure of the image rewrite, if it failed. Call
+// it after Close.
+func (r *rewriteReader) imagesFailed() (imageError, bool) {
 	var ie imageError
-	return stderrors.As(r.err, &ie)
+	ok := stderrors.As(r.err, &ie)
+	return ie, ok
 }
 
 // Close stops the rewrite and returns once it no longer reads src, so a
@@ -114,7 +126,7 @@ func rewriteStream(ctx context.Context, src io.ReadCloser, plan rewritePlan, log
 				log.Printf("panic rewriting a chart: %v\n%s", r, debug.Stack())
 				err = fmt.Errorf("panic: %v", r)
 				if plan.images != nil {
-					err = imageError{err}
+					err = imageError{error: err}
 				} else {
 					err = rewriteError{err}
 				}
@@ -216,6 +228,43 @@ func copyArchive(dst io.Writer, src io.Reader, edit entryEditor) error {
 	return zw.Close()
 }
 
+// checkAnnotations fails a chart whose images annotation would no longer list
+// the images its rewritten values render, and reports every reference the
+// rewrite would have changed as dropped.
+func (r rewriteResult) checkAnnotations() error {
+	var conflicts []string
+	for _, a := range r.annotations {
+		for _, c := range images.AnnotationConflicts(r.values, a[0], a[1]) {
+			if !slices.Contains(conflicts, c) {
+				conflicts = append(conflicts, c)
+			}
+		}
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	rep := r.report()
+	dropped := make([]images.Unmapped, 0, len(rep.Rewritten)+len(rep.Unmapped))
+	seen := map[string]bool{}
+	for _, rw := range rep.Rewritten {
+		if !seen[rw.From] {
+			seen[rw.From] = true
+			dropped = append(dropped, images.Unmapped{From: rw.From, Reason: images.ReasonImagesAnnotation})
+		}
+	}
+	// The annotation entry that could not be rewritten names the same
+	// reference; the reason that applies to it is the one above.
+	for _, u := range rep.Unmapped {
+		if !seen[u.From] {
+			dropped = append(dropped, u)
+		}
+	}
+	return imageError{
+		error:   fmt.Errorf("the images annotation of Chart.yaml cannot be rewritten to match values.yaml for %s", strings.Join(conflicts, ", ")),
+		dropped: dropped,
+	}
+}
+
 // rewriteChart copies the chart archive src to dst with the dependency
 // repositories of the chart's own Chart.yaml pointed at plan.proxyHost (a
 // subchart's charts/<x>/Chart.yaml keeps its dependencies), and with the image
@@ -230,6 +279,9 @@ func rewriteChart(ctx context.Context, dst io.Writer, src io.Reader, plan rewrit
 		}
 		return bytes.NewReader(content), int64(len(content)), nil
 	})
+	if err == nil && plan.images != nil {
+		err = res.checkAnnotations()
+	}
 	return res, err
 }
 
@@ -259,6 +311,9 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 			if err := stillParses(hd.Name, out, splices); err != nil {
 				return nil, err
 			}
+			if before := imagesAnnotation(data); before != "" {
+				res.annotations = append(res.annotations, [2]string{before, imagesAnnotation(out)})
+			}
 		}
 		// The dependency rewrite encodes the whole file again, so it
 		// replaces the file; Chart.yaml is small.
@@ -279,15 +334,16 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 		}
 		splices, found, err := rewriteValues(ctx, data, chartDir, *plan.images)
 		if err != nil {
-			return nil, imageError{fmt.Errorf("%s: %w", hd.Name, err)}
+			return nil, imageError{error: fmt.Errorf("%s: %w", hd.Name, err)}
 		}
 		res.findings = append(res.findings, found...)
+		res.values = append(res.values, found...)
 		if len(splices) == 0 {
 			return data, nil
 		}
 		out := images.Apply(data, splices)
 		if int64(len(out)) > loader.MaxDecompressedFileSize {
-			return nil, imageError{fmt.Errorf("%s is larger than the maximum file size %d after rewriting", hd.Name, loader.MaxDecompressedFileSize)}
+			return nil, imageError{error: fmt.Errorf("%s is larger than the maximum file size %d after rewriting", hd.Name, loader.MaxDecompressedFileSize)}
 		}
 		if err := stillParses(hd.Name, out, splices); err != nil {
 			return nil, err
@@ -300,6 +356,18 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 	return nil, nil
 }
 
+// imagesAnnotation returns the annotation Bitnami's
+// common.errors.insecureImages reads, as Helm loads it.
+func imagesAnnotation(chartYAML []byte) string {
+	var md struct {
+		Annotations map[string]string `json:"annotations"`
+	}
+	if yaml.Unmarshal(chartYAML, &md) != nil {
+		return ""
+	}
+	return md.Annotations["images"]
+}
+
 // stillParses checks a file the image rewrite changed with the YAML parser
 // Helm loads it with. A target the validation missed must not turn a chart
 // Helm accepts into one it rejects; the chart is then served with its images
@@ -310,7 +378,7 @@ func stillParses(name string, out []byte, splices []images.Splice) error {
 	}
 	var v any
 	if err := yaml.Unmarshal(out, &v); err != nil {
-		return imageError{fmt.Errorf("%s no longer parses after rewriting its images: %w", name, err)}
+		return imageError{error: fmt.Errorf("%s no longer parses after rewriting its images: %w", name, err)}
 	}
 	return nil
 }

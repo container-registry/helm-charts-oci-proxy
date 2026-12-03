@@ -84,6 +84,12 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 		archive = served
 	}
 	chartMeta, err := readChartMetadata(archive)
+	invalid := err != nil
+	if err == nil {
+		// The layer digest covers every byte, including what follows the tar
+		// end. A rewrite can still fail here, after the last entry.
+		_, err = io.Copy(io.Discard, archive)
+	}
 	if err != nil {
 		if rw != nil {
 			rw.Close()
@@ -91,21 +97,22 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 		if counter.n > maxDownloadSize {
 			return upstreamError("upstream %s response exceeds %d bytes", downloadURL, maxDownloadSize)
 		}
-		if rw != nil && rw.imagesFailed() {
-			imageRewriteFailures.Add(1)
-			m.log.Printf("warning: failed to rewrite the images of %s, serving them unchanged: %v", downloadURL, rw.err)
-			plan.images = nil
-			return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, plan)
+		if rw != nil {
+			if ie, ok := rw.imagesFailed(); ok {
+				imageRewriteFailures.Add(1)
+				m.log.Printf("warning: failed to rewrite the images of %s, serving them unchanged: %v", downloadURL, rw.err)
+				plan.images, plan.imagesDropped = nil, ie.dropped
+				return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, plan)
+			}
 		}
 		// A chart whose dependencies cannot be rewritten is served as published.
 		if rw != nil && rw.failed() {
 			m.log.Printf("warning: failed to rewrite dependencies of %s, serving the original: %v", downloadURL, err)
-			return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, rewritePlan{})
+			return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, rewritePlan{imagesDropped: plan.imagesDropped})
 		}
-		return upstreamError("upstream %s did not return a valid chart archive: %v", downloadURL, err)
-	}
-	// The layer digest covers every byte, including what follows the tar end.
-	if _, err := io.Copy(io.Discard, archive); err != nil {
+		if invalid {
+			return upstreamError("upstream %s did not return a valid chart archive: %v", downloadURL, err)
+		}
 		return upstreamError("reading upstream %s: %v", downloadURL, err)
 	}
 	if counter.n > maxDownloadSize {
@@ -113,7 +120,7 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 	}
 	m.checkIndexDigest(chartVer, counter.d.Digest().Encoded())
 	layer := &blob{urls: []string{downloadURL}, source: counter.d.Digest()}
-	var report images.Report
+	report := images.Report{Unmapped: plan.imagesDropped}
 	if rw != nil {
 		if plan.images != nil {
 			report = rw.res.report()
@@ -130,7 +137,7 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 	if rerr := m.storeChart(repoKey, chartVer, reference, chartMeta, desc, layer, imageAnnotations(report)); rerr != nil {
 		return rerr
 	}
-	if plan.images != nil {
+	if plan.images != nil || plan.imagesDropped != nil {
 		m.imagesPrepared(repoKey, chartVer.Version, report)
 	}
 	return nil

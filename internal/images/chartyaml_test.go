@@ -138,3 +138,51 @@ func TestMergedStaticWins(t *testing.T) {
 		t.Error("CanonicalHost")
 	}
 }
+
+// Bitnami's common.errors.insecureImages fails a chart whose rendered image
+// is not in its images annotation, so a values rewrite whose annotation entry
+// stays as it was, or the other way round, is a conflict.
+func TestAnnotationConflicts(t *testing.T) {
+	const values = "image:\n  registry: docker.io\n  repository: bitnami/valkey\n  tag: \"1\"\n"
+	chartYAML := func(images string) string {
+		return "name: valkey\nversion: 1.0.0\nannotations:\n  images: " + images + "\n"
+	}
+	opt := Options{Mapping: testMapping}
+	for _, tc := range []struct {
+		name, chart, values string
+		want                []string
+	}{
+		{name: "literal block, rewritten with values", chart: chartYAML("|\n    - name: valkey\n      image: docker.io/bitnami/valkey:1"), values: values},
+		{name: "double-quoted with escapes", chart: chartYAML(`"- name: valkey\n  image: docker.io/bitnami/valkey:1\n"`), values: values,
+			want: []string{"docker.io/bitnami/valkey"}},
+		{name: "folded", chart: chartYAML(">\n    - name: valkey\n\n      image: docker.io/bitnami/valkey:1"), values: values,
+			want: []string{"docker.io/bitnami/valkey"}},
+		{name: "not a YAML list", chart: chartYAML("'docker.io/bitnami/valkey:1 [unparsed'"), values: values,
+			want: []string{"docker.io/bitnami/valkey"}},
+		{name: "annotation rewritten, values escaped", chart: chartYAML("|\n    - name: valkey\n      image: docker.io/bitnami/valkey:1"),
+			values: "image:\n  registry: \"\\x64ocker.io\"\n  repository: bitnami/valkey\n", want: []string{"docker.io/bitnami/valkey"}},
+		{name: "image not listed", chart: chartYAML("|\n    - name: other\n      image: docker.io/bitnami/other:1"), values: values},
+		{name: "unmapped on both sides", chart: chartYAML("|\n    - image: gcr.io/x/y:1"), values: "image: gcr.io/x/y:1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			splices, _, _ := RewriteChartYAML(t.Context(), []byte(tc.chart), "valkey", opt)
+			_, vf, err := RewriteValues(t.Context(), []byte(tc.values), "valkey", opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, after := imagesAnnotation(t, tc.chart), imagesAnnotation(t, string(Apply([]byte(tc.chart), splices)))
+			if got := AnnotationConflicts(vf, before, after); !slices.Equal(got, tc.want) {
+				t.Errorf("conflicts %q, want %q\nannotation after: %q", got, tc.want, after)
+			}
+		})
+	}
+}
+
+func imagesAnnotation(t *testing.T, chartYAML string) string {
+	t.Helper()
+	var md chart.Metadata
+	if err := yaml.Unmarshal([]byte(chartYAML), &md); err != nil {
+		t.Fatal(err)
+	}
+	return md.Annotations["images"]
+}
