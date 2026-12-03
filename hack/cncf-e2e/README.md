@@ -53,18 +53,31 @@ Results are classified as:
 | `not-applicable` | OCI-only repository or OCI/non-https download URL, which the proxy does not convert |
 
 Rendered images are classified with the manifest annotations `io.container-registry.chartproxy.images.rewritten`
-and `.images.unmapped` and the `-mirror-target` hosts or prefixes (repeatable; without it, the hosts of the rewritten
-annotation's `to` values):
+and `.images.unmapped` and the mirrors. `-mirrors` takes the proxy's `IMAGE_MIRRORS` value
+(`<registry host>=<target>,...`): its targets count as rewritten, and it tells which registries the proxy maps.
+`-mirror-target` adds a target host or prefix without a source (repeatable). Without either, the hosts of the rewritten
+annotation's `to` values are the targets.
 
 | Image class | Meaning |
 |---|---|
 | `rewritten` | starts with a mirror target |
-| `unmapped` | listed in the unmapped annotation (full reference, repository or registry host); an `implicit-registry-disabled` entry also matches the rendered path after its registry, which the templates take from another key |
-| `missed` | annotations present, but the image is neither rewritten nor listed as unmapped: a gap in the values walk |
-| `doubled-registry` | a registry host repeats inside the path, e.g. `harbor.example.com/quay-proxy/quay.io/...` |
-| `no-rewrite-info` | the manifest has neither annotation, e.g. a proxy without image rewriting (baseline run) |
+| `unmapped` | listed in the unmapped annotation (full reference, repository, or a registry-only entry it starts with), registry not mirrored; an `implicit-registry-disabled` entry also matches the rendered path after its registry, which the templates take from another key |
+| `unmapped-mirrored` | listed in the unmapped annotation although `-mirrors` maps its registry: a miss, the reason says why |
+| `missed` | not in either annotation: a gap in static discovery. With `-mirrors`, also every image of a chart without annotations |
+| `doubled-registry` | a registry host repeats inside the path, e.g. `harbor.example.com/quay-proxy/quay.io/...` or `registry.k8s.io/harbor.example.com/...` |
+| `no-rewrite-info` | the manifest has neither annotation and the run has no `-mirrors`, e.g. a proxy without image rewriting (baseline run) |
 
-Walk coverage = (rewritten + unmapped + doubled-registry) / (those + missed), over charts with rewrite info.
+An image is mirrored when `-mirrors` maps its registry (implicit references count as `docker.io`) or when it was
+rewritten. Two numbers come out of this:
+
+- **Rewrite coverage** = mirrored images that were rewritten / all mirrored images. It needs `-mirrors`. A
+  `doubled-registry` image counts as mirrored and not rewritten. This is what a cluster with only the mirrored
+  registries reachable experiences.
+- **Discovery coverage** = images listed in either annotation (rewritten, unmapped, unmapped-mirrored,
+  doubled-registry) / all rendered images, over charts with rewrite info or, with `-mirrors`, all rendered charts.
+
+Every mirrored image that was not rewritten gets a cause: `unmapped: <reason>`, `not discovered: helm test hook`
+(only in resources annotated `helm.sh/hook: test`), `not discovered`, or `doubled-registry`. `summary.md` counts them.
 
 A failed proxy check is repeated after `-retry-delay` (default 35s, longer than the proxy's default 30s
 `INDEX_ERROR_CACHE_TTL`; raise it for a proxy configured with a longer TTL), then the upstream is checked again; only a
@@ -84,12 +97,13 @@ docker run -d --name chartproxy-e2e --memory=1g --memory-swap=1g \
 
 `task app:e2e-cncf HELM=/path/to/helm3` runs the tool against a proxy already listening on `PROXY`
 (default `http://127.0.0.1:19100`). `task app:e2e-popular HELM=/path/to/helm3` runs the `popular,graduated` sets
-(`SETS=` to change) into `popular-e2e-out`; pass `-- -mirror-target harbor.example.com` for the image classes.
+(`SETS=` to change) into `popular-e2e-out`; pass `-- -mirrors docker.io=harbor.example.com/dockerhub-proxy,...` with the proxy's `IMAGE_MIRRORS` for the
+image classes and rewrite coverage.
 
 Output in `-out`: `discovery.json` (Artifact Hub result, reused on later runs unless `-refresh`), `results.json`
 (one row per chart with sets, digests, evidence and rendered images, plus `image_stats` per set and `all`) and
-`summary.md` (counts per class, image stats per set with walk coverage, missed and doubled images, a per-chart image
-table, the graduated mapping, every non-ok row, memory, wall time).
+`summary.md` (counts per class, image stats per set with rewrite and discovery coverage, miss causes, missed and
+doubled images, a per-chart image table with rendered, discovered and rewritten counts, the graduated mapping, every non-ok row, memory, wall time).
 
 Memory: with `-target docker:<container>` the tool samples the cgroup working set every 500ms and reads
 `memory.peak` and `OOMKilled` at the end; with `-diag` it records Go heap and the proxy's expvar counters. Restart

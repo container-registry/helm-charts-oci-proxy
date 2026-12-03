@@ -86,9 +86,9 @@ type checker struct {
 	retryDelay time.Duration
 	idx        *indexCache
 	// render runs `helm template` on every pulled chart and classifies its
-	// images against targets, the image mirror hosts or prefixes.
+	// images against the mirrors.
 	render  bool
-	targets []string
+	mirrors *mirrors
 }
 
 func newChecker(proxy *url.URL, c, upstream *http.Client, helm, work string, timeout, retryDelay time.Duration) *checker {
@@ -452,7 +452,7 @@ func (k *checker) helmChecks(r *Result, up *upstream, annotations map[string]str
 				}
 			}
 		} else {
-			r.Images = chartImages(out, annotations, k.targets)
+			r.Images = chartImages(out, annotations, k.mirrors)
 		}
 	}
 

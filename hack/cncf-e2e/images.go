@@ -24,12 +24,15 @@ const (
 const (
 	imgRewritten = "rewritten"
 	imgUnmapped  = "unmapped"
-	imgMissed    = "missed"
-	imgDoubled   = "doubled-registry"
-	imgNoInfo    = "no-rewrite-info"
+	// imgUnmappedMirrored is an image listed as unmapped although the proxy
+	// mirrors its registry: a miss, not a mapping gap.
+	imgUnmappedMirrored = "unmapped-mirrored"
+	imgMissed           = "missed"
+	imgDoubled          = "doubled-registry"
+	imgNoInfo           = "no-rewrite-info"
 )
 
-var imageClassOrder = []string{imgRewritten, imgUnmapped, imgMissed, imgDoubled, imgNoInfo}
+var imageClassOrder = []string{imgRewritten, imgUnmapped, imgUnmappedMirrored, imgMissed, imgDoubled, imgNoInfo}
 
 // RenderedImage is one distinct image reference in a chart's `helm template`
 // output with default values.
@@ -40,13 +43,40 @@ type RenderedImage struct {
 	// ephemeralContainers; false for any other `image:` field, such as a CR.
 	PodSpec bool     `json:"pod_spec"`
 	Kinds   []string `json:"kinds"`
+	// Mirrored is true when the proxy mirrors the image's registry (-mirrors)
+	// or rewrote it.
+	Mirrored bool `json:"mirrored,omitempty"`
+	// Reason is the reason of the unmapped entry the image matched.
+	Reason string `json:"reason,omitempty"`
+	// TestHook is true when every resource holding the image is a helm test
+	// hook.
+	TestHook bool `json:"test_hook,omitempty"`
+}
+
+// missCause names why an image of a mirrored registry was not rewritten;
+// empty for one that was, or whose registry is not mirrored.
+func (im RenderedImage) missCause() string {
+	switch {
+	case im.Class == imgDoubled:
+		return imgDoubled
+	case !im.Mirrored || im.Class == imgRewritten || im.Class == imgNoInfo:
+		return ""
+	case im.Class == imgUnmappedMirrored:
+		return "unmapped: " + im.Reason
+	case im.TestHook:
+		return "not discovered: helm test hook"
+	}
+	return "not discovered"
 }
 
 type ChartImages struct {
-	RenderError string          `json:"render_error,omitempty"`
-	RewriteInfo bool            `json:"rewrite_info"`
-	Rewritten   []RewriteEntry  `json:"annotation_rewritten,omitempty"`
-	Unmapped    []UnmappedEntry `json:"annotation_unmapped,omitempty"`
+	RenderError string `json:"render_error,omitempty"`
+	RewriteInfo bool   `json:"rewrite_info"`
+	// ExpectRewrite is true when the run knows the mirrored registries, so a
+	// chart without rewrite annotations missed its images.
+	ExpectRewrite bool            `json:"expect_rewrite,omitempty"`
+	Rewritten     []RewriteEntry  `json:"annotation_rewritten,omitempty"`
+	Unmapped      []UnmappedEntry `json:"annotation_unmapped,omitempty"`
 	// AnnotationError is set when an annotation is present but does not decode.
 	AnnotationError string          `json:"annotation_error,omitempty"`
 	Images          []RenderedImage `json:"images,omitempty"`
@@ -61,6 +91,10 @@ type UnmappedEntry struct {
 	From   string `json:"from"`
 	Reason string `json:"reason"`
 }
+
+// Discovered counts the entries of both annotations: what the proxy's
+// static discovery reported.
+func (ci *ChartImages) Discovered() int { return len(ci.Rewritten) + len(ci.Unmapped) }
 
 func (ci *ChartImages) counts() map[string]int {
 	m := map[string]int{}
@@ -86,9 +120,12 @@ func (k *checker) helmTemplate(tgz string) ([]byte, error) {
 }
 
 // chartImages classifies the images of rendered manifests against the
-// proxy's manifest annotations and the mirror targets.
-func chartImages(rendered []byte, annotations map[string]string, targets []string) *ChartImages {
-	ci := &ChartImages{RewriteInfo: hasRewriteInfo(annotations)}
+// proxy's manifest annotations and the mirrors.
+func chartImages(rendered []byte, annotations map[string]string, m *mirrors) *ChartImages {
+	if m == nil {
+		m = &mirrors{}
+	}
+	ci := &ChartImages{RewriteInfo: hasRewriteInfo(annotations), ExpectRewrite: len(m.sources) > 0}
 	var errs []string
 	decode := func(key string, v any) {
 		if raw := annotations[key]; raw != "" {
@@ -100,6 +137,7 @@ func chartImages(rendered []byte, annotations map[string]string, targets []strin
 	decode(annotationRewritten, &ci.Rewritten)
 	decode(annotationUnmapped, &ci.Unmapped)
 	ci.AnnotationError = strings.Join(errs, "; ")
+	targets := m.targets
 	if len(targets) == 0 {
 		targets = rewriteTargets(ci.Rewritten)
 	}
@@ -109,7 +147,7 @@ func chartImages(rendered []byte, annotations map[string]string, targets []strin
 		return ci
 	}
 	for _, im := range imgs {
-		im.Class = classifyImage(im.Ref, ci.RewriteInfo, targets, ci.Unmapped)
+		ci.classify(&im, targets, m)
 		ci.Images = append(ci.Images, im)
 	}
 	return ci
@@ -149,12 +187,14 @@ func extractImages(rendered []byte) ([]RenderedImage, error) {
 			continue
 		}
 		kind, _ := obj["kind"].(string)
+		hook := testHook(obj)
 		walkImages(obj, false, func(ref string, podSpec bool) {
 			im, ok := byRef[ref]
 			if !ok {
-				im = &RenderedImage{Ref: ref}
+				im = &RenderedImage{Ref: ref, TestHook: true}
 				byRef[ref] = im
 			}
+			im.TestHook = im.TestHook && hook
 			im.PodSpec = im.PodSpec || podSpec
 			if kind != "" && !slices.Contains(im.Kinds, kind) {
 				im.Kinds = append(im.Kinds, kind)
@@ -168,6 +208,13 @@ func extractImages(rendered []byte) ([]RenderedImage, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
 	return out, nil
+}
+
+func testHook(obj map[string]any) bool {
+	md, _ := obj["metadata"].(map[string]any)
+	ann, _ := md["annotations"].(map[string]any)
+	hook, _ := ann["helm.sh/hook"].(string)
+	return slices.ContainsFunc(strings.Split(hook, ","), func(h string) bool { return strings.HasPrefix(strings.TrimSpace(h), "test") })
 }
 
 var containerLists = map[string]bool{"containers": true, "initContainers": true, "ephemeralContainers": true}
@@ -221,8 +268,28 @@ func splitDocs(b []byte) ([][]byte, error) {
 	return docs, nil
 }
 
-// classifyImage decides what the proxy did with one rendered image.
-func classifyImage(ref string, rewriteInfo bool, targets []string, unmapped []UnmappedEntry) string {
+// classify decides what the proxy did with one rendered image.
+func (ci *ChartImages) classify(im *RenderedImage, targets []string, m *mirrors) {
+	im.Class, im.Mirrored = classifyImage(im.Ref, targets), true
+	if im.Class != "" {
+		return
+	}
+	im.Mirrored = m.mirrored(im.Ref)
+	switch u, ok := matchUnmapped(im.Ref, ci.Unmapped); {
+	case !ci.RewriteInfo && !ci.ExpectRewrite:
+		im.Class = imgNoInfo
+	case ok && im.Mirrored:
+		im.Class, im.Reason = imgUnmappedMirrored, u.Reason
+	case ok:
+		im.Class, im.Reason = imgUnmapped, u.Reason
+	default:
+		im.Class = imgMissed
+	}
+}
+
+// classifyImage returns doubled-registry or rewritten for an image that
+// starts with a mirror target, empty for any other.
+func classifyImage(ref string, targets []string) string {
 	if doubledRegistry(ref, targets) {
 		return imgDoubled
 	}
@@ -231,13 +298,7 @@ func classifyImage(ref string, rewriteInfo bool, targets []string, unmapped []Un
 			return imgRewritten
 		}
 	}
-	if !rewriteInfo {
-		return imgNoInfo
-	}
-	if inUnmapped(ref, unmapped) {
-		return imgUnmapped
-	}
-	return imgMissed
+	return ""
 }
 
 func hasPathPrefix(ref, prefix string) bool {
@@ -265,6 +326,11 @@ func doubledRegistry(ref string, targets []string) bool {
 	for _, p := range parts {
 		if p == host || knownRegistries[p] || strings.HasSuffix(p, ".gcr.io") || strings.HasSuffix(p, ".pkg.dev") {
 			return true
+		}
+		for _, t := range targets {
+			if th, _, _ := strings.Cut(t, "/"); p == th {
+				return true
+			}
 		}
 	}
 	for _, t := range targets {
@@ -316,21 +382,26 @@ func normalizeRef(ref string) string {
 	return host + "/" + rest
 }
 
-// inUnmapped matches a rendered reference against unmapped entries by
+// matchUnmapped matches a rendered reference against unmapped entries by
 // repository, so a tag or digest the chart renders differently still matches.
 // An implicit-registry-disabled entry has no registry because the templates
 // prepend one from another key, so it matches the rendered path after any host.
-func inUnmapped(ref string, unmapped []UnmappedEntry) bool {
+// An entry of a registry-only key, a registry with an optional path and no
+// tag, matches every reference under it.
+func matchUnmapped(ref string, unmapped []UnmappedEntry) (UnmappedEntry, bool) {
 	repo := repoPart(normalizeRef(ref))
 	_, rest := splitHost(ref)
 	for _, u := range unmapped {
 		if u.From == "" {
 			continue
 		}
-		if repoPart(normalizeRef(u.From)) == repo ||
-			u.Reason == "implicit-registry-disabled" && repoPart(u.From) == repoPart(rest) {
-			return true
+		if h, _ := splitHost(u.From + "/"); h != "" && !strings.ContainsAny(strings.TrimPrefix(u.From, h), ":@") &&
+			strings.HasPrefix(ref, strings.TrimSuffix(u.From, "/")+"/") {
+			return u, true
+		}
+		if repoPart(normalizeRef(u.From)) == repo || u.Reason == "implicit-registry-disabled" && repoPart(u.From) == repoPart(rest) {
+			return u, true
 		}
 	}
-	return false
+	return UnmappedEntry{}, false
 }

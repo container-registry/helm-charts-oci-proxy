@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -15,13 +16,23 @@ type ImageStats struct {
 	Images       int            `json:"images"`
 	PodSpec      int            `json:"pod_spec_images"`
 	ByClass      map[string]int `json:"by_class"`
-	// walkFound and walkMissed count the images of charts with rewrite info
-	// only, the scope of WalkCoverage.
-	walkFound, walkMissed int
-	// WalkCoverage is the percentage of rendered images in charts with rewrite
-	// info that the proxy's values walk found (rewritten, unmapped or doubled),
-	// nil when no chart carried rewrite info.
-	WalkCoverage *float64 `json:"walk_coverage_percent,omitempty"`
+	// Mirrored counts images whose registry the proxy maps; MirroredRewritten
+	// those of them it rewrote.
+	Mirrored          int `json:"mirrored_images"`
+	MirroredRewritten int `json:"mirrored_rewritten"`
+	// RewriteCoverage is MirroredRewritten as a percentage of Mirrored, nil
+	// when the run does not know the mirrored registries (-mirrors).
+	RewriteCoverage *float64 `json:"rewrite_coverage_percent,omitempty"`
+	// DiscoveryCoverage is the percentage of rendered images the proxy's
+	// static discovery reported in either annotation (rewritten, unmapped,
+	// unmapped-mirrored or doubled-registry), over charts with rewrite info
+	// or, with -mirrors, all rendered charts.
+	DiscoveryCoverage *float64 `json:"discovery_coverage_percent,omitempty"`
+	// MissCauses counts the images of mirrored registries that were not
+	// rewritten, by cause.
+	MissCauses            map[string]int `json:"miss_causes,omitempty"`
+	discFound, discMissed int
+	expectRewrite         bool
 }
 
 const statsAll = "all"
@@ -31,7 +42,7 @@ func imageStats(results []Result) map[string]*ImageStats {
 	get := func(k string) *ImageStats {
 		s, ok := out[k]
 		if !ok {
-			s = &ImageStats{ByClass: map[string]int{}}
+			s = &ImageStats{ByClass: map[string]int{}, MissCauses: map[string]int{}}
 			out[k] = s
 		}
 		return s
@@ -41,48 +52,63 @@ func imageStats(results []Result) map[string]*ImageStats {
 		if res.Images == nil || res.Class != classOK {
 			continue
 		}
+		ci := res.Images
 		for _, k := range append([]string{statsAll}, res.Sets...) {
 			s := get(k)
 			s.Charts++
-			if res.Images.RenderError != "" {
+			if ci.RenderError != "" {
 				s.RenderFailed++
 				continue
 			}
 			s.Rendered++
-			if res.Images.RewriteInfo {
+			if ci.RewriteInfo {
 				s.RewriteInfo++
 			}
-			for _, im := range res.Images.Images {
+			s.expectRewrite = s.expectRewrite || ci.ExpectRewrite
+			for _, im := range ci.Images {
 				s.Images++
 				s.ByClass[im.Class]++
 				if im.PodSpec {
 					s.PodSpec++
 				}
-				if res.Images.RewriteInfo {
+				if im.Mirrored {
+					s.Mirrored++
+					if im.Class == imgRewritten {
+						s.MirroredRewritten++
+					}
+				}
+				if c := im.missCause(); c != "" {
+					s.MissCauses[c]++
+				}
+				if ci.RewriteInfo || ci.ExpectRewrite {
 					switch im.Class {
-					case imgRewritten, imgUnmapped, imgDoubled:
-						s.walkFound++
+					case imgRewritten, imgUnmapped, imgUnmappedMirrored, imgDoubled:
+						s.discFound++
 					case imgMissed:
-						s.walkMissed++
+						s.discMissed++
 					}
 				}
 			}
 		}
 	}
 	for _, s := range out {
-		if n := s.walkFound + s.walkMissed; n > 0 {
-			v := 100 * float64(s.walkFound) / float64(n)
-			s.WalkCoverage = &v
+		if n := s.discFound + s.discMissed; n > 0 {
+			v := 100 * float64(s.discFound) / float64(n)
+			s.DiscoveryCoverage = &v
+		}
+		if s.expectRewrite && s.Mirrored > 0 {
+			v := 100 * float64(s.MirroredRewritten) / float64(s.Mirrored)
+			s.RewriteCoverage = &v
 		}
 	}
 	return out
 }
 
-func (s *ImageStats) coverage() string {
-	if s.WalkCoverage == nil {
-		return "n/a (no rewrite info)"
+func percent(v *float64) string {
+	if v == nil {
+		return "n/a"
 	}
-	return fmt.Sprintf("%.1f%%", *s.WalkCoverage)
+	return fmt.Sprintf("%.1f%%", *v)
 }
 
 func (r *Report) imagesMarkdown(b *strings.Builder) {
@@ -94,12 +120,14 @@ func (r *Report) imagesMarkdown(b *strings.Builder) {
 		targets = "`" + strings.Join(r.MirrorTargets, "`, `") + "`"
 	}
 	fmt.Fprintf(b, "\n## Images\n\nRendered with `helm template` and default values from the chart pulled through the proxy. Mirror targets: %s.\n\n", targets)
+	b.WriteString("Rewrite coverage = rendered images of mirrored registries that were rewritten / all rendered images of mirrored registries " +
+		"(needs `-mirrors`). Discovery coverage = rendered images listed in either annotation / all rendered images.\n\n")
 	b.WriteString("| Set | Charts | Rendered | Render failed | With rewrite info | Images | In pod specs |")
 	for _, c := range imageClassOrder {
 		fmt.Fprintf(b, " %s |", c)
 	}
-	b.WriteString(" Walk coverage |\n|---|---|---|---|---|---|---|")
-	b.WriteString(strings.Repeat("---|", len(imageClassOrder)+1) + "\n")
+	b.WriteString(" Mirrored | Mirrored rewritten | Rewrite coverage | Discovery coverage |\n|---|---|---|---|---|---|---|")
+	b.WriteString(strings.Repeat("---|", len(imageClassOrder)+4) + "\n")
 	keys := append([]string{statsAll}, r.Sets...)
 	for _, k := range keys {
 		s, ok := r.ImageStats[k]
@@ -110,7 +138,23 @@ func (r *Report) imagesMarkdown(b *strings.Builder) {
 		for _, c := range imageClassOrder {
 			fmt.Fprintf(b, " %d |", s.ByClass[c])
 		}
-		fmt.Fprintf(b, " %s |\n", s.coverage())
+		fmt.Fprintf(b, " %d | %d | %s | %s |\n", s.Mirrored, s.MirroredRewritten, percent(s.RewriteCoverage), percent(s.DiscoveryCoverage))
+	}
+	if all := r.ImageStats[statsAll]; all != nil && len(all.MissCauses) > 0 {
+		causes := make([]string, 0, len(all.MissCauses))
+		for c := range all.MissCauses {
+			causes = append(causes, c)
+		}
+		sort.Slice(causes, func(i, j int) bool {
+			if all.MissCauses[causes[i]] != all.MissCauses[causes[j]] {
+				return all.MissCauses[causes[i]] > all.MissCauses[causes[j]]
+			}
+			return causes[i] < causes[j]
+		})
+		b.WriteString("\n### Images of mirrored registries not rewritten, by cause\n\n| Cause | Images |\n|---|---|\n")
+		for _, c := range causes {
+			fmt.Fprintf(b, "| %s | %d |\n", c, all.MissCauses[c])
+		}
 	}
 
 	var flagged []string
@@ -119,27 +163,42 @@ func (r *Report) imagesMarkdown(b *strings.Builder) {
 			continue
 		}
 		for _, im := range res.Images.Images {
-			if im.Class == imgMissed || im.Class == imgDoubled {
-				flagged = append(flagged, fmt.Sprintf("| %s | %s/%s %s | `%s` | %s |", im.Class, strings.TrimSuffix(res.RepoURL, "/"), res.Chart, res.Version, im.Ref, strings.Join(im.Kinds, ", ")))
+			cause := im.missCause()
+			if cause == "" && im.Class != imgMissed {
+				continue
 			}
+			if cause == "" {
+				cause = "not discovered, registry not mirrored"
+			}
+			flagged = append(flagged, fmt.Sprintf("| %s | %s | %s/%s %s | `%s` | %s |", im.Class, cause, strings.TrimSuffix(res.RepoURL, "/"), res.Chart, res.Version, im.Ref, strings.Join(im.Kinds, ", ")))
 		}
 	}
 	if len(flagged) > 0 {
-		b.WriteString("\n### Missed and doubled-registry images\n\n| Class | Chart | Image | Kinds |\n|---|---|---|---|\n")
+		b.WriteString("\n### Missed, unmapped-mirrored and doubled-registry images\n\n| Class | Cause | Chart | Image | Kinds |\n|---|---|---|---|---|\n")
 		b.WriteString(strings.Join(flagged, "\n") + "\n")
 	}
 
-	b.WriteString("\n### Per chart\n\n| Repository | Chart | Version | Sets | Images |")
+	b.WriteString("\n### Per chart\n\n| Repository | Chart | Version | Sets | Images | Discovered | Mirrored | Mirrored rewritten |")
 	for _, c := range imageClassOrder {
 		fmt.Fprintf(b, " %s |", c)
 	}
-	b.WriteString(" Note |\n|---|---|---|---|---|" + strings.Repeat("---|", len(imageClassOrder)+1) + "\n")
+	b.WriteString(" Note |\n|---|---|---|---|---|---|---|---|" + strings.Repeat("---|", len(imageClassOrder)+1) + "\n")
 	for _, res := range r.Results {
 		if res.Images == nil {
 			continue
 		}
 		counts := res.Images.counts()
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %d |", res.RepoURL, res.Chart, res.Version, strings.Join(res.Sets, ","), len(res.Images.Images))
+		mirrored, rewritten := 0, 0
+		for _, im := range res.Images.Images {
+			if im.Mirrored {
+				mirrored++
+				if im.Class == imgRewritten {
+					rewritten++
+				}
+			}
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %d | %d | %d | %d |", res.RepoURL, res.Chart, res.Version, strings.Join(res.Sets, ","),
+			len(res.Images.Images), res.Images.Discovered(), mirrored, rewritten)
 		for _, c := range imageClassOrder {
 			fmt.Fprintf(b, " %d |", counts[c])
 		}

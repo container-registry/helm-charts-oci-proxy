@@ -27,6 +27,7 @@ func TestExtractImages_AllWorkloadKinds(t *testing.T) {
 		"docker.io/library/debug:1":            {PodSpec: true, Kinds: []string{"Pod"}},
 		"ghcr.io/example/agent@sha256:" + sha0: {PodSpec: true, Kinds: []string{"DaemonSet"}},
 		"quay.io/prometheus/prometheus:v3.0.0": {PodSpec: false, Kinds: []string{"Prometheus"}},
+		"busybox:latest":                       {PodSpec: true, Kinds: []string{"Pod"}, TestHook: true},
 	}
 	if len(got) != len(want) {
 		t.Errorf("got %d images %v, want %d", len(got), keys(got), len(want))
@@ -37,8 +38,8 @@ func TestExtractImages_AllWorkloadKinds(t *testing.T) {
 			t.Errorf("missing %s", ref)
 			continue
 		}
-		if g.PodSpec != w.PodSpec || !reflect.DeepEqual(g.Kinds, w.Kinds) {
-			t.Errorf("%s: pod_spec %v kinds %v, want %v %v", ref, g.PodSpec, g.Kinds, w.PodSpec, w.Kinds)
+		if g.PodSpec != w.PodSpec || !reflect.DeepEqual(g.Kinds, w.Kinds) || g.TestHook != w.TestHook {
+			t.Errorf("%s: pod_spec %v kinds %v test hook %v, want %v %v %v", ref, g.PodSpec, g.Kinds, g.TestHook, w.PodSpec, w.Kinds, w.TestHook)
 		}
 	}
 }
@@ -77,8 +78,10 @@ func TestClassifyImage(t *testing.T) {
 		{"reg.kyverno.io/kyverno/kyverno:v1.20.0", true, imgUnmapped},
 		{"reg.example.io/other/thing:1", true, imgMissed},
 	} {
-		if got := classifyImage(tc.ref, tc.rewriteInfo, targets, unmapped); got != tc.want {
-			t.Errorf("classifyImage(%q, info=%v) = %s, want %s", tc.ref, tc.rewriteInfo, got, tc.want)
+		ci := &ChartImages{RewriteInfo: tc.rewriteInfo, Unmapped: unmapped}
+		im := RenderedImage{Ref: tc.ref}
+		if ci.classify(&im, targets, &mirrors{}); im.Class != tc.want {
+			t.Errorf("classify(%q, info=%v) = %s, want %s", tc.ref, tc.rewriteInfo, im.Class, tc.want)
 		}
 	}
 }
@@ -110,7 +113,7 @@ spec:
 		t.Errorf("counts %v, want %v", got, want)
 	}
 
-	ci = chartImages(rendered, nil, []string{"harbor.example.com"})
+	ci = chartImages(rendered, nil, &mirrors{targets: []string{"harbor.example.com"}})
 	if got := ci.counts(); ci.RewriteInfo || !reflect.DeepEqual(got, map[string]int{imgRewritten: 1, imgNoInfo: 2}) {
 		t.Errorf("no annotations: rewrite info %v counts %v, want false and 1 rewritten, 2 no-rewrite-info", ci.RewriteInfo, got)
 	}
@@ -137,7 +140,7 @@ func TestImageStats_Coverage(t *testing.T) {
 			{Class: imgRewritten, PodSpec: true}, {Class: imgUnmapped}, {Class: imgMissed}, {Class: imgDoubled},
 		}}},
 		// Without rewrite info a -mirror-target still classifies images as
-		// rewritten; they are not part of the walk coverage.
+		// rewritten; they are not part of the discovery coverage.
 		{Class: classOK, Sets: []string{setPopular, setGraduated}, Images: &ChartImages{Images: []RenderedImage{{Class: imgNoInfo}, {Class: imgRewritten}}}},
 		{Class: classOK, Sets: []string{setGraduated}, Images: &ChartImages{RenderError: "helm template: boom"}},
 		{Class: classOK, Sets: []string{setGraduated}},
@@ -149,11 +152,14 @@ func TestImageStats_Coverage(t *testing.T) {
 	if all.Charts != 3 || all.Rendered != 2 || all.RenderFailed != 1 || all.RewriteInfo != 1 || all.Images != 6 || all.PodSpec != 1 {
 		t.Errorf("all: %+v", all)
 	}
-	if all.WalkCoverage == nil || *all.WalkCoverage != 75 {
-		t.Errorf("all coverage %v, want 75", all.WalkCoverage)
+	if all.DiscoveryCoverage == nil || *all.DiscoveryCoverage != 75 {
+		t.Errorf("all coverage %v, want 75", all.DiscoveryCoverage)
 	}
-	if g := s[setGraduated]; g.Charts != 2 || g.WalkCoverage != nil || g.coverage() != "n/a (no rewrite info)" {
-		t.Errorf("graduated: %+v coverage %s", g, g.coverage())
+	if all.RewriteCoverage != nil {
+		t.Errorf("rewrite coverage %v without -mirrors, want none", *all.RewriteCoverage)
+	}
+	if g := s[setGraduated]; g.Charts != 2 || g.DiscoveryCoverage != nil || percent(g.DiscoveryCoverage) != "n/a" {
+		t.Errorf("graduated: %+v", g)
 	}
 }
 

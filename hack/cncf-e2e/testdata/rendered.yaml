@@ -81,3 +81,15 @@ metadata:
   name: demo
 spec:
   image: quay.io/prometheus/prometheus:v3.0.0
+---
+# Source: demo/templates/tests/test-connection.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: demo-test
+  annotations:
+    "helm.sh/hook": test
+spec:
+  containers:
+    - name: wget
+      image: busybox:latest

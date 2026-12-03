@@ -5,7 +5,7 @@
 //
 //	cncf-e2e -proxy http://127.0.0.1:19100 -diag http://127.0.0.1:19101 \
 //	  -target docker:chartproxy-e2e -out /tmp/cncf-e2e -helm /path/to/helm3 \
-//	  -set popular,graduated -mirror-target harbor.example.com
+//	  -set popular,graduated -mirrors docker.io=harbor.example.com/dockerhub-proxy
 package main
 
 import (
@@ -47,6 +47,7 @@ func main() {
 		targets = append(targets, v)
 		return nil
 	})
+	mirrorList := flag.String("mirrors", "", "the proxy's IMAGE_MIRRORS, <registry host>=<target>,...: its targets count as rewritten, and an image of such a registry that is not rewritten is a miss")
 	top := flag.Int("top", 100, "packages in the popular set")
 	landscape := flag.String("landscape", defaultLandscape, "CNCF landscape projects API, source of the graduated set")
 	discoverOnly := flag.Bool("discover-only", false, "write the discovery caches and stop; needs no proxy or helm")
@@ -144,7 +145,12 @@ func main() {
 	}
 	defer os.RemoveAll(work)
 	k := newChecker(pu, client, guardUpstream(client, *allowPrivate), *helmBin, work, *timeout, *retryDelay)
-	k.render, k.targets = *images, targets
+	m, err := parseMirrors(*mirrorList)
+	if err != nil {
+		log.Fatalf("-mirrors: %v", err)
+	}
+	m.targets = append(m.targets, targets...)
+	k.render, k.mirrors = *images, m
 
 	jobs := buildJobs(k, pkgs, *allVersions, onlyRe, *conc, *perHost)
 	log.Printf("%d charts to check, concurrency %d, %d per host", len(jobs), *conc, *perHost)
@@ -184,7 +190,7 @@ func main() {
 		PerHost:       *perHost,
 		AllVersions:   *allVersions,
 		Sets:          sets,
-		MirrorTargets: targets,
+		MirrorTargets: m.targets,
 		Images:        *images,
 		Discovery:     summaries,
 		Memory:        mem,
