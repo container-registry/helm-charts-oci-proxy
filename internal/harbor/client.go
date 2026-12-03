@@ -47,16 +47,16 @@ func NewClient(rawURL, user, pass string) (*Client, error) {
 }
 
 // ParseURL checks HARBOR_URL: http or https, a host, and no path, query or
-// credentials.
+// credentials. Its host starts every target, so it must be a valid target.
 func ParseURL(rawURL string) (*url.URL, error) {
-	const want = "HARBOR_URL must be http(s)://host[:port] without credentials, path or query, such as https://harbor.example.com"
+	const want = "HARBOR_URL must be http(s)://host[:port] with a host name or IPv4 address and without credentials, path or query, such as https://harbor.example.com"
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		// url.Parse's error quotes the whole input, credentials included.
 		return nil, errors.New(want + "; the value is not a URL")
 	}
 	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
-		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || !images.ValidHost(u.Host) {
+		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || !images.ValidTarget(u.Host) {
 		return nil, fmt.Errorf("%s, got %q", want, redacted(u))
 	}
 	u.Path = ""

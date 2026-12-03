@@ -326,3 +326,34 @@ func TestImages_UnchangedReportIsHandledOnce(t *testing.T) {
 		t.Errorf("changed mapping not handled: prewarm %d", len(sink.rewritten))
 	}
 }
+
+// A target that is not a valid start of a plain YAML scalar, such as a
+// bracketed IPv6 address, must not produce a values.yaml Helm cannot parse:
+// the chart is served with its images unchanged.
+func TestImages_RewriteThatBreaksYAMLServesImagesUnchanged(t *testing.T) {
+	for name, values := range map[string]string{
+		"image string": "image: quay.io/a/b:1\n",
+		"registry key": "image:\n  registry: quay.io\n  repository: a/b\n  tag: \"1\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tgz := tarballOf(t, [][2]string{
+				{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
+				{"demo/values.yaml", values},
+			})
+			f, src, _ := newImageFixture(t, tgz)
+			src.set(map[string]string{"quay.io": "[fd00::1]:5000/q"})
+			before := imageRewriteFailures.Value()
+			_, body := f.manifest(t, "")
+			man := manifestOf(t, body)
+			if man.Layers[0].Digest != digest.FromBytes(tgz) {
+				t.Fatal("layer is not the upstream archive")
+			}
+			if !bytes.Equal(readLayer(t, f, man.Layers[0].Digest), tgz) {
+				t.Fatal("layer bytes differ from upstream")
+			}
+			if got := imageRewriteFailures.Value() - before; got != 1 {
+				t.Errorf("image_rewrite_failures grew by %d, want 1", got)
+			}
+		})
+	}
+}

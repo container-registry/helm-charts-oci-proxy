@@ -111,6 +111,8 @@ func TestParseMirrors(t *testing.T) {
 		"quay.io",
 		"quay.io=harbor.example.com/Upper",
 		"quay.io=a.example.com,quay.io=b.example.com",
+		"docker.io=[fd00::1]:5000/dh",
+		"docker.io=[fd00::1]",
 	} {
 		if _, err := ParseMirrors(bad); err == nil {
 			t.Errorf("%q accepted", bad)

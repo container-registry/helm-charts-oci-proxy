@@ -189,7 +189,8 @@ reason). Clients ignore unknown annotations; tests and the bulk check read them.
 
 Read with the existing `envReader` (cmd/serve.go:203-252): empty means unset, every invalid value
 is reported at start. Validation: `REWRITE_IMAGES=true` requires at least one mapping source;
-`IMAGE_MIRRORS` keys are bare hosts, targets parse as `host[:port][/path]` (reuse the
+`IMAGE_MIRRORS` keys are bare hosts, targets parse as `host[:port][/path]` without a bracketed
+IPv6 host, which would open a YAML flow sequence where it is spliced (reuse the
 `validateRewrite` checks, cmd/serve.go:256-271); auto-provision requires `HARBOR_URL`,
 credentials and `AUTO_PROVISION_HOSTS`.
 
@@ -357,7 +358,8 @@ Where the implementation differs from the text above, and why:
   `MANIFEST_CACHE_TTL`, and a "v"-toggled alias kept an expired record alive, so a mapping change did not reach a
   version after `IMAGE_MAPPING_TTL` plus `MANIFEST_CACHE_TTL`. Version references are now prepared again once
   expired; a manifest digest still resolves until cleanup. `Config.CacheTTL` zero means 60 s.
-- **Config.** `HARBOR_URL` must be `http(s)://host[:port]` and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
+- **Config.** `HARBOR_URL` must be `http(s)://host[:port]`, its host a name or IPv4 address (it starts every
+  Harbor target), and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
   without credentials `GET /registries` always fails. `PREWARM_CONCURRENCY` is capped at 256.
 - **Pre-warm.** A reference with both a tag and a digest is warmed as `PREWARM_REFERENCE` says (Decision 10,
   default by digest); one without tag or digest is a failure. Recently warmed references (10 min) are not queued

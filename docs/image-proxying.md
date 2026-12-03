@@ -51,7 +51,8 @@ When `REWRITE_IMAGES=true`, every chart version the proxy prepares goes through 
    It also reads the `images` and `artifacthub.io/images` annotations of `Chart.yaml`.
 2. **Map.** Each reference's registry host is looked up in the mapping, a table of
    `upstream registry host -> target`. A target is `host[:port][/path]`, for example
-   `harbor.example.com/quay-proxy`. The mapping comes from `IMAGE_MIRRORS` (static), from Harbor discovery, or
+   `harbor.example.com/quay-proxy`. Its host is a name or an IPv4 address; a bracketed IPv6 address such as
+   `[fd00::1]:5000` is refused, because spliced into `values.yaml` it would start a YAML flow sequence. The mapping comes from `IMAGE_MIRRORS` (static), from Harbor discovery, or
    both. Docker Hub is always keyed as `docker.io`; `index.docker.io`, `registry-1.docker.io` and `hub.docker.com` fold
    into it.
 3. **Rewrite.** For every mapped reference the proxy replaces only the registry part of the original text, in
@@ -85,7 +86,8 @@ Example, with `quay.io` mapped to `harbor.example.com/quay-proxy`:
   `REWRITE_DEPENDENCIES=true` its dependencies are still rewritten. A chart is never refused because of image
   rewriting. Rewriting fails when `values.yaml` does not parse as YAML, or when one mapping
   repeats one of the keys `registry`, `repository`, `image`, `tag` or `digest`: which value Helm uses then depends
-  on its YAML parser, so the proxy does not guess.
+  on its YAML parser, so the proxy does not guess. As a safety net, every file the rewrite changed is parsed again
+  with Helm's YAML parser; a file that no longer parses fails the image rewrite of the chart the same way.
 - A rewritten chart has a different digest than the upstream chart.
 
 ## 2. Quick start with a static mirror
@@ -171,7 +173,8 @@ echo $?   # non-zero; the log names REWRITE_IMAGES
 ```
 
 The same holds for an `IMAGE_MIRRORS` key that is not a bare host (`https://quay.io=...`, `quay.io/jetstack=...`)
-or a target that is not `host[:port][/path]`. Every invalid value is reported, not only the first.
+or a target that is not `host[:port][/path]` with a host name or IPv4 address (a bracketed IPv6 host is refused).
+`HARBOR_URL` with a bracketed IPv6 host is refused for the same reason. Every invalid value is reported, not only the first.
 
 ## 3. Harbor proxy cache integration
 

@@ -256,6 +256,9 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 			res.findings = append(res.findings, found...)
 			res.appVersions[chartDir] = appVersion
 			out = images.Apply(data, splices)
+			if err := stillParses(hd.Name, out, splices); err != nil {
+				return nil, err
+			}
 		}
 		// The dependency rewrite encodes the whole file again, so it
 		// replaces the file; Chart.yaml is small.
@@ -286,12 +289,30 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 		if int64(len(out)) > loader.MaxDecompressedFileSize {
 			return nil, imageError{fmt.Errorf("%s is larger than the maximum file size %d after rewriting", hd.Name, loader.MaxDecompressedFileSize)}
 		}
+		if err := stillParses(hd.Name, out, splices); err != nil {
+			return nil, err
+		}
 		res.replace[i] = splices
 		return out, nil
 	case plan.images != nil && strings.HasSuffix(file, ".tgz") && path.Base(dir) == "charts" && isChartDir(path.Dir(dir)):
 		res.findings = append(res.findings, images.Finding{Dir: chartDir, Base: hd.Name, Reason: images.ReasonNestedArchive})
 	}
 	return nil, nil
+}
+
+// stillParses checks a file the image rewrite changed with the YAML parser
+// Helm loads it with. A target the validation missed must not turn a chart
+// Helm accepts into one it rejects; the chart is then served with its images
+// unchanged.
+func stillParses(name string, out []byte, splices []images.Splice) error {
+	if len(splices) == 0 {
+		return nil
+	}
+	var v any
+	if err := yaml.Unmarshal(out, &v); err != nil {
+		return imageError{fmt.Errorf("%s no longer parses after rewriting its images: %w", name, err)}
+	}
+	return nil
 }
 
 // spliceReader reads an archive entry with splices, sorted by offset,
