@@ -473,8 +473,9 @@ image:
 - An empty or missing `tag` is reported with the chart's `appVersion` (`v1.17.1`), because that is what the
   chart's templates render. The proxy does not write a tag into `values.yaml`.
 - A `digest` is kept unchanged. `repo:tag@sha256:...` keeps both tag and digest.
-- A tag is reported as written in the source text: `tag: 1.10` is reported as `1.10`. Helm renders it as `1.1`
-  because YAML reads it as a number; that is a bug in the chart and the proxy does not fix it.
+- A tag is reported, and pre-warmed, as Helm renders it: `tag: 1.10` is reported as `1.1`, `tag: 1000000` as
+  `1e+06`, because Helm reads an unquoted number as a floating-point value. That is a bug in the chart; the proxy
+  does not fix it and leaves `values.yaml` as written.
 - The same applies to `image: "ghcr.io/x/y:1"` strings: only the `ghcr.io` prefix is replaced.
 
 ### Steps

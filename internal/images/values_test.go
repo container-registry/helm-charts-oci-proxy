@@ -85,10 +85,10 @@ func TestRewriteValuesCases(t *testing.T) {
 			},
 		},
 		{
-			name:      "float-looking tag is reported as written",
+			name:      "float-looking tag is reported as Helm renders it, the file keeps it",
 			in:        "f:\n  registry: ghcr.io\n  repository: x/floaty\n  tag: 1.10\n",
 			want:      "f:\n  registry: harbor.example.com/ghcr-proxy\n  repository: x/floaty\n  tag: 1.10\n",
-			rewritten: []Rewritten{{From: "ghcr.io/x/floaty:1.10", To: "harbor.example.com/ghcr-proxy/x/floaty:1.10"}},
+			rewritten: []Rewritten{{From: "ghcr.io/x/floaty:1.1", To: "harbor.example.com/ghcr-proxy/x/floaty:1.1"}},
 		},
 		{
 			name:      "docker hub single segment gets library/",

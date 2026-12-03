@@ -230,9 +230,8 @@ func (s *scanner) image(fields map[string]*yaml.Node) {
 	}
 	_, hasRegistry := fields["registry"]
 	regNode := strScalar(fields["registry"])
-	// Helm renders a numeric tag too, so it counts; null and booleans do not.
 	tagNode := fields["tag"]
-	if tagNode != nil && (tagNode.Kind != yaml.ScalarNode || tagNode.ShortTag() == "!!null" || tagNode.ShortTag() == "!!bool") {
+	if _, ok := helmTag(tagNode); !ok {
 		tagNode = nil
 	}
 	digestNode := strScalar(fields["digest"])
@@ -264,9 +263,7 @@ func (s *scanner) image(fields map[string]*yaml.Node) {
 		return
 	}
 	if tag == "" && digest == "" {
-		if tagNode != nil {
-			tag = tagNode.Value
-		}
+		tag, _ = helmTag(tagNode)
 		if digestNode != nil {
 			digest = digestNode.Value
 		}

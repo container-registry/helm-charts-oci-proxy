@@ -79,9 +79,10 @@ after storeChart: prewarm.Enqueue(report.Rewritten)   async, never blocks
   mapping key uses its own canonical form (`docker.io`; `index.docker.io` and
   `registry-1.docker.io` fold into it); `NewDigest` drops the tag of `repo:tag@sha256:...`
   (digest.go:116-119). Therefore a rewrite never re-serializes a parsed reference: it replaces
-  only the registry prefix inside the original scalar. Tags are read from `Node.Value` (source
-  text), so `tag: 1.10` stays `1.10` for reporting; Helm itself renders that as `1.1`, which is
-  the chart's bug and is reported, not fixed.
+  only the registry prefix inside the original scalar. An unquoted tag is reported as Helm
+  renders it: parsed with `sigs.k8s.io/yaml` (YAML 1.1, numbers become float64) and printed with
+  `%v`, so `tag: 1.10` is reported and pre-warmed as `1.1` (verified against the Helm v3 engine and
+  `helm template` v4.3.1). The chart's bug is reported, not fixed.
 - `internal/images/rewrite.go`: `RewriteValues(values []byte, refs, snap) (out []byte, report)`
   computes splices (line start byte offset + `Column-1` runes, Column counts characters per
   yaml.v3 scannerc.go `skip`; +1 for single or double quoted styles) and applies them back to

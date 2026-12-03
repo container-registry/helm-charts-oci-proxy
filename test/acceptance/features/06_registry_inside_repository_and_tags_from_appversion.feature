@@ -39,11 +39,11 @@ Feature: 6. Registry inside repository and tags from appVersion
         "to": "harbor.example.com/ghcr-proxy/x/both:1.2@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]
       """
 
-  Scenario: A tag is reported as written in the source text
+  Scenario: A numeric tag is reported as Helm renders it
     When I fetch the manifest of "charts.example.com/fixtures/edge" version "0.1.0"
     Then the annotation "rewritten" contains:
       """
-      [{"from": "ghcr.io/x/floaty:1.10", "to": "harbor.example.com/ghcr-proxy/x/floaty:1.10"}]
+      [{"from": "ghcr.io/x/floaty:1.1", "to": "harbor.example.com/ghcr-proxy/x/floaty:1.1"}]
       """
 
   Scenario: In an image string only the registry prefix is replaced
