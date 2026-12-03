@@ -1,6 +1,7 @@
 package images
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -268,6 +269,111 @@ func TestLayoutTemplatedTag(t *testing.T) {
 			name:     "templated registry still skips the entry",
 			in:       "image:\n  registry: \"{{ .Values.r }}\"\n  repository: grafana/grafana\n  tag: \"1\"\n",
 			unmapped: []Unmapped{{From: "{{ .Values.r }}/grafana/grafana", Reason: ReasonTemplate}},
+		},
+	})
+}
+
+func TestLayoutImageSuffixKeys(t *testing.T) {
+	headlamp := "config:\n  podDebugImage: \"\"\n  baseImage: node:lts-alpine\n"
+	runLayoutCases(t, []layoutCase{
+		{
+			name: "linkerd controllerImage and pauseImage",
+			in:   "controllerImage: cr.l5d.io/linkerd/controller\ncontrollerImageVersion: \"\"\ngateway:\n  pauseImage: \"registry.k8s.io/pause:3.2\"\n",
+			want: "controllerImage: harbor.example.com/l5d-proxy/linkerd/controller\ncontrollerImageVersion: \"\"\ngateway:\n  pauseImage: \"harbor.example.com/k8s-proxy/pause:3.2\"\n",
+			rewritten: []Rewritten{
+				{From: "cr.l5d.io/linkerd/controller:9.9.9", To: "harbor.example.com/l5d-proxy/linkerd/controller:9.9.9"},
+				{From: "registry.k8s.io/pause:3.2", To: "harbor.example.com/k8s-proxy/pause:3.2"},
+			},
+		},
+		{
+			name:     "headlamp baseImage without registry",
+			in:       headlamp,
+			unmapped: []Unmapped{{From: "node:lts-alpine", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+		},
+		{
+			name:      "headlamp baseImage with implicit registry",
+			in:        headlamp,
+			implicit:  true,
+			want:      "config:\n  podDebugImage: \"\"\n  baseImage: harbor.example.com/dockerhub-proxy/library/node:lts-alpine\n",
+			rewritten: []Rewritten{{From: "node:lts-alpine", To: "harbor.example.com/dockerhub-proxy/library/node:lts-alpine"}},
+		},
+		{
+			name:     "a bare word without tag is not a reference",
+			in:       "defaultImage: default\nuseStandaloneImage: true\nsomeimage: ghcr.io/x/y:1\nImage: ghcr.io/x/y:1\nkindImage: \"Pod\"\n",
+			implicit: true,
+		},
+	})
+}
+
+func TestLayoutRefsUnderImageMap(t *testing.T) {
+	cubefs := "image:\n  server: chubaofs/cfs-server:3.2.0\n  csi_driver: ghcr.io/cubefs/cfs-csi-driver:3.2.0.150.0\n" +
+		"  csi_provisioner: registry.k8s.io/sig-storage/csi-provisioner:v2.2.2\n  pull_policy: \"IfNotPresent\"\n"
+	cubefsOut := "image:\n  server: %s\n  csi_driver: harbor.example.com/ghcr-proxy/cubefs/cfs-csi-driver:3.2.0.150.0\n" +
+		"  csi_provisioner: harbor.example.com/k8s-proxy/sig-storage/csi-provisioner:v2.2.2\n  pull_policy: \"IfNotPresent\"\n"
+	hosted := []Rewritten{
+		{From: "ghcr.io/cubefs/cfs-csi-driver:3.2.0.150.0", To: "harbor.example.com/ghcr-proxy/cubefs/cfs-csi-driver:3.2.0.150.0"},
+		{From: "registry.k8s.io/sig-storage/csi-provisioner:v2.2.2", To: "harbor.example.com/k8s-proxy/sig-storage/csi-provisioner:v2.2.2"},
+	}
+	runLayoutCases(t, []layoutCase{
+		{
+			name:      "cubefs without implicit registry",
+			in:        cubefs,
+			want:      fmt.Sprintf(cubefsOut, "chubaofs/cfs-server:3.2.0"),
+			rewritten: hosted,
+			unmapped:  []Unmapped{{From: "chubaofs/cfs-server:3.2.0", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+		},
+		{
+			name:     "cubefs with implicit registry",
+			in:       cubefs,
+			implicit: true,
+			want:     fmt.Sprintf(cubefsOut, "harbor.example.com/dockerhub-proxy/chubaofs/cfs-server:3.2.0"),
+			rewritten: append([]Rewritten{{From: "chubaofs/cfs-server:3.2.0",
+				To: "harbor.example.com/dockerhub-proxy/chubaofs/cfs-server:3.2.0"}}, hosted...),
+		},
+		{
+			name: "keda http add-on: shared tag sibling",
+			in:   "images:\n  tag: \"\"\n  operator: ghcr.io/kedacore/http-add-on-operator\n  scaler: ghcr.io/kedacore/http-add-on-scaler\n",
+			want: "images:\n  tag: \"\"\n  operator: harbor.example.com/ghcr-proxy/kedacore/http-add-on-operator\n  scaler: harbor.example.com/ghcr-proxy/kedacore/http-add-on-scaler\n",
+			rewritten: []Rewritten{
+				{From: "ghcr.io/kedacore/http-add-on-operator:9.9.9", To: "harbor.example.com/ghcr-proxy/kedacore/http-add-on-operator:9.9.9"},
+				{From: "ghcr.io/kedacore/http-add-on-scaler:9.9.9", To: "harbor.example.com/ghcr-proxy/kedacore/http-add-on-scaler:9.9.9"},
+			},
+		},
+		{
+			name:      "an image map with a repository has no child references",
+			in:        "image:\n  repository: ghcr.io/x/y\n  extra: quay.io/a/b:1\n",
+			want:      "image:\n  repository: harbor.example.com/ghcr-proxy/x/y\n  extra: quay.io/a/b:1\n",
+			rewritten: []Rewritten{{From: "ghcr.io/x/y:9.9.9", To: "harbor.example.com/ghcr-proxy/x/y:9.9.9"}},
+		},
+	})
+}
+
+func TestLayoutBareRegistryNamespace(t *testing.T) {
+	viz := "defaultRegistry: cr.l5d.io/linkerd\nprometheus:\n  image:\n    registry: prom\n    name: prometheus\n    tag: v2.55.1\n"
+	vizRegistry := Rewritten{From: "cr.l5d.io/linkerd", To: "harbor.example.com/l5d-proxy/linkerd", Partial: true}
+	runLayoutCases(t, []layoutCase{
+		{
+			name:      "linkerd viz prometheus without implicit registry",
+			in:        viz,
+			want:      "defaultRegistry: harbor.example.com/l5d-proxy/linkerd\nprometheus:\n  image:\n    registry: prom\n    name: prometheus\n    tag: v2.55.1\n",
+			rewritten: []Rewritten{vizRegistry},
+			unmapped:  []Unmapped{{From: "prom/prometheus:v2.55.1", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+		},
+		{
+			name:     "linkerd viz prometheus with implicit registry",
+			in:       viz,
+			implicit: true,
+			want:     "defaultRegistry: harbor.example.com/l5d-proxy/linkerd\nprometheus:\n  image:\n    registry: harbor.example.com/dockerhub-proxy/prom\n    name: prometheus\n    tag: v2.55.1\n",
+			rewritten: []Rewritten{vizRegistry, {From: "prom/prometheus:v2.55.1",
+				To: "harbor.example.com/dockerhub-proxy/prom/prometheus:v2.55.1"}},
+		},
+		{
+			name:     "bitnami-style docker.io registry is not touched twice",
+			in:       "image:\n  registry: docker.io\n  repository: bitnami/redis\n  tag: \"7\"\n",
+			implicit: true,
+			want:     "image:\n  registry: harbor.example.com/dockerhub-proxy\n  repository: bitnami/redis\n  tag: \"7\"\n",
+			rewritten: []Rewritten{{From: "docker.io/bitnami/redis:7",
+				To: "harbor.example.com/dockerhub-proxy/bitnami/redis:7"}},
 		},
 	})
 }

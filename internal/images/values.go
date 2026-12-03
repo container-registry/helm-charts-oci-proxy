@@ -162,7 +162,8 @@ func (s *scanner) walk(n *yaml.Node, key string) {
 			s.err = err
 			return
 		}
-		s.image(fields, key)
+		isImage := s.image(fields, key)
+		s.references(n, fields, key, isImage)
 		if key == "global" {
 			// Istio nests its global values under another key.
 			s.registryOnly(fields["hub"])
@@ -327,10 +328,16 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string) bool {
 
 	var hostText, path string
 	hostNode := regNode
+	// namespace is set for a registry value without a host, such as
+	// linkerd-viz's registry: prom, a Docker Hub namespace.
+	namespace := false
 	switch {
 	case regText != "":
 		h, regPath, _ := strings.Cut(regText, "/")
 		hostText, path = h, strings.TrimPrefix(regPath+"/"+repoPart, "/")
+		if !isHost(h) {
+			hostText, path, namespace = "", regText+"/"+repoPart, true
+		}
 	default:
 		h, rest, ok := splitHost(repoPart)
 		hostText, path, hostNode = h, rest, nameNode
@@ -342,7 +349,7 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string) bool {
 	f.Host = DockerHub
 	if hostText != "" {
 		f.Host = CanonicalHost(hostText)
-	} else if hasRegistry || byName || !s.opt.Implicit {
+	} else if !s.opt.Implicit || !namespace && (hasRegistry || byName) {
 		// A sibling registry key, even an empty one, means the templates
 		// compose the registry themselves; prefixing the repository would
 		// double it. A name key holds only the last part of a reference
@@ -360,6 +367,8 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string) bool {
 	lib := f.Host == DockerHub && singleSegment(path)
 	var edits []edit
 	switch {
+	case namespace:
+		edits = append(edits, edit{node: regNode, repl: t + "/"})
 	case hostNode == regNode && hostNode != nil:
 		edits = append(edits, edit{node: regNode, k: len(hostText), repl: t})
 		if lib {
@@ -392,7 +401,7 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string) bool {
 	}
 	f.Target, f.Library = t, lib
 	s.findings = append(s.findings, f)
-	if hostText == "" {
+	if hostText == "" && !namespace {
 		s.implicit = append(s.implicit, implicitRewrite{finding: len(s.findings) - 1, edits: edits})
 	} else {
 		s.edits = append(s.edits, edits...)
@@ -510,6 +519,38 @@ func (s *scanner) registryOnly(n *yaml.Node) {
 	f.Target = t
 	s.findings = append(s.findings, f)
 	s.edits = append(s.edits, e)
+}
+
+// references reports the reference strings of a mapping that are found by
+// their key: a camelCase key ending in Image (linkerd controllerImage), and
+// any key of an image or images mapping that is no image itself (cubefs
+// image.server, keda images.operator with a shared images.tag).
+func (s *scanner) references(n *yaml.Node, fields map[string]*yaml.Node, key string, isImage bool) {
+	children := !isImage && (key == "image" || key == "images")
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k := n.Content[i].Value
+		switch {
+		case k != "image" && imageLike(k):
+			s.reference(n.Content[i+1], nil)
+		case children && !imageKeys[k] && k != "name" && k != "hub" && k != "defaultRegistry":
+			s.reference(n.Content[i+1], fields["tag"])
+		}
+	}
+}
+
+// reference reports a string found by its key when it is a reference: one
+// with a registry host, or one with a tag or digest. A bare word is not.
+func (s *scanner) reference(n, tag *yaml.Node) {
+	v := strScalar(resolve(n))
+	if v == nil || v.Value == "" {
+		return
+	}
+	if _, _, ok := splitHost(v.Value); !ok {
+		if _, t, d := SplitReference(v.Value); t == "" && d == "" {
+			return
+		}
+	}
+	s.image(map[string]*yaml.Node{"image": v, "tag": tag}, "")
 }
 
 // registryOf returns the node a mapping takes its registry from and whether
