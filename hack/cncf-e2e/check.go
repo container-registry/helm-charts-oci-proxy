@@ -706,7 +706,7 @@ func sameUnrewrittenFiles(upstream, served []byte) error {
 			diffs = append(diffs, "missing "+name)
 		case e.typ != g.typ || e.link != g.link:
 			diffs = append(diffs, "changed "+name)
-		case !(e.typ == tar.TypeReg && rewritable(name)) && !bytes.Equal(e.data, g.data):
+		case (e.typ != tar.TypeReg || !rewritable(name)) && !bytes.Equal(e.data, g.data):
 			diffs = append(diffs, "changed "+name)
 		}
 	}
