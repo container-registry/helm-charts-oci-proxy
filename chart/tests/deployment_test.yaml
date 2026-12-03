@@ -197,7 +197,7 @@ tests:
               claimName: my-existing-pvc
 
   #
-  # extraEnv — rendered verbatim after app.env_vars
+  # extraEnv: rendered verbatim after app.env_vars
   #
   - it: should render extraEnv entries with valueFrom after app.env_vars
     set:
