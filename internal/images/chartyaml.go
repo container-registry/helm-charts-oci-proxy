@@ -12,8 +12,9 @@ import (
 
 // AnnotationKeys are the Chart.yaml annotations that list a chart's images as
 // a YAML list of {name, image}. Bitnami's common.errors.insecureImages reads
-// "images".
-var AnnotationKeys = []string{"images", "artifacthub.io/images"}
+// "images". helm.sh/images is HIP-0015, a draft that Artifact Hub, hauler and
+// Zarf read; its entries may add dependency and other fields.
+var AnnotationKeys = []string{"images", "artifacthub.io/images", "helm.sh/images"}
 
 // RewriteChartYAML rewrites the registries in the image annotations of a
 // Chart.yaml in place and returns its appVersion. It never fails: Helm does

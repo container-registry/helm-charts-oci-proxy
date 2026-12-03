@@ -186,3 +186,21 @@ func imagesAnnotation(t *testing.T, chartYAML string) string {
 	}
 	return md.Annotations["images"]
 }
+
+func TestRewriteChartYAMLHelmShImages(t *testing.T) {
+	in := "name: podinfo\nversion: 6.0.0\nappVersion: 6.0.0\nannotations:\n  helm.sh/images: |\n" +
+		"    - name: podinfo\n      image: ghcr.io/stefanprodan/podinfo:6.0.0\n" +
+		"    - name: zookeeper\n      image: docker.io/bitnami/zookeeper:3.7.0\n      dependency: zookeeper\n"
+	splices, findings, _ := RewriteChartYAML(t.Context(), []byte(in), "podinfo", Options{Mapping: testMapping})
+	out := string(Apply([]byte(in), splices))
+	want := strings.NewReplacer(
+		"image: ghcr.io/", "image: harbor.example.com/ghcr-proxy/",
+		"image: docker.io/", "image: harbor.example.com/dockerhub-proxy/",
+	).Replace(in)
+	if out != want {
+		t.Fatalf("Chart.yaml:\n%s\nwant:\n%s", out, want)
+	}
+	if rep := Resolve(findings, func(string) string { return "" }); len(rep.Rewritten) != 2 {
+		t.Errorf("report %+v", rep)
+	}
+}
