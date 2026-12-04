@@ -1,0 +1,57 @@
+[
+ {
+  "name": "Aeraki Mesh",
+  "maturity": "sandbox",
+  "homepage_url": "https://www.aeraki.net/",
+  "repositories": [
+   {
+    "url": "https://github.com/aeraki-mesh/aeraki",
+    "primary": true
+   }
+  ]
+ },
+ {
+  "name": "cert-manager",
+  "maturity": "graduated",
+  "homepage_url": "https://cert-manager.io/",
+  "repositories": [
+   {
+    "url": "https://github.com/cert-manager/cert-manager",
+    "primary": true
+   }
+  ]
+ },
+ {
+  "name": "Istio",
+  "maturity": "graduated",
+  "homepage_url": "https://istio.io/",
+  "repositories": [
+   {
+    "url": "https://github.com/istio/istio",
+    "primary": true
+   }
+  ]
+ },
+ {
+  "name": "Prometheus",
+  "maturity": "graduated",
+  "homepage_url": "https://prometheus.io/",
+  "repositories": [
+   {
+    "url": "https://github.com/prometheus/prometheus",
+    "primary": true
+   }
+  ]
+ },
+ {
+  "name": "The Update Framework (TUF)",
+  "maturity": "graduated",
+  "homepage_url": "https://theupdateframework.github.io/",
+  "repositories": [
+   {
+    "url": "https://github.com/theupdateframework/python-tuf",
+    "primary": true
+   }
+  ]
+ }
+]

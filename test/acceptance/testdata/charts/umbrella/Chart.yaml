@@ -1,0 +1,5 @@
+apiVersion: v2
+name: umbrella
+version: 0.1.0
+appVersion: "1"
+description: A chart with a subchart directory and a nested subchart archive.

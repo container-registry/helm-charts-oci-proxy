@@ -1,0 +1,4 @@
+apiVersion: v2
+name: private
+version: 0.1.0
+description: Images on internal addresses and on a host outside AUTO_PROVISION_HOSTS (chapter 9).

@@ -1,9 +1,11 @@
-// cncf-e2e proxies the Helm chart of every CNCF package listed on Artifact Hub
-// through a running helm-charts-oci-proxy and checks each result against the
-// upstream chart repository.
+// cncf-e2e proxies Helm charts listed on Artifact Hub (every CNCF package, the
+// most popular ones, the charts of CNCF graduated projects) through a running
+// helm-charts-oci-proxy, checks each result against the upstream chart
+// repository and classifies the images the pulled chart renders.
 //
 //	cncf-e2e -proxy http://127.0.0.1:19100 -diag http://127.0.0.1:19101 \
-//	  -target docker:chartproxy-e2e -out /tmp/cncf-e2e -helm /path/to/helm3
+//	  -target docker:chartproxy-e2e -out /tmp/cncf-e2e -helm /path/to/helm3 \
+//	  -set popular,graduated -mirrors docker.io=harbor.example.com/dockerhub-proxy
 package main
 
 import (
@@ -34,7 +36,20 @@ func main() {
 	diag := flag.String("diag", "", "proxy DIAG_ADDR base URL, for Go memstats and counters (optional)")
 	target := flag.String("target", "", "docker:<container> to sample cgroup memory of the proxy (optional)")
 	out := flag.String("out", "cncf-e2e-out", "output directory for results.json and summary.md")
-	discFile := flag.String("discovery", "", "discovery cache file (default <out>/discovery.json)")
+	discFile := flag.String("discovery", "", "discovery cache file of the cncf set (default <out>/discovery.json); other sets use <out>/discovery-<set>.json")
+	var sets setsFlag
+	var targets []string
+	flag.Var(&sets, "set", "input set: cncf, popular, graduated; repeatable or comma separated (default cncf)")
+	flag.Func("mirror-target", "image mirror host or host/path prefix that counts as rewritten; repeatable", func(v string) error {
+		t, err := parseTarget(v)
+		targets = append(targets, t)
+		return err
+	})
+	mirrorList := flag.String("mirrors", "", "the proxy's IMAGE_MIRRORS, <registry host>=<target>,...: its targets count as rewritten, and an image of such a registry that is not rewritten is a miss")
+	top := flag.Int("top", 100, "packages in the popular set")
+	landscape := flag.String("landscape", defaultLandscape, "CNCF landscape projects API, source of the graduated set")
+	discoverOnly := flag.Bool("discover-only", false, "write the discovery caches and stop; needs no proxy or helm")
+	images := flag.Bool("images", true, "render each pulled chart with helm template and classify its images")
 	refresh := flag.Bool("refresh", false, "query Artifact Hub even if the discovery cache exists")
 	deprecated := flag.Bool("deprecated", false, "include deprecated packages")
 	ahBase := flag.String("artifacthub", "https://artifacthub.io", "Artifact Hub base URL")
@@ -48,14 +63,21 @@ func main() {
 	timeout := flag.Duration("timeout", 3*time.Minute, "timeout of each HTTP request and helm command")
 	retryDelay := flag.Duration("retry-delay", defaultRetryDelay, "wait before repeating failed proxy checks; must exceed the proxy's INDEX_ERROR_CACHE_TTL")
 	flag.Parse()
-	if *conc < 1 || *perHost < 1 {
-		log.Fatal("-concurrency and -per-host must be positive")
+	if *conc < 1 || *perHost < 1 || *top < 1 {
+		log.Fatal("-concurrency, -per-host and -top must be positive")
+	}
+	if len(sets) == 0 {
+		sets = setsFlag{setCNCF}
 	}
 	if err := validTarget(*target); err != nil {
 		log.Fatal(err)
 	}
+	m, err := parseMirrors(*mirrorList)
+	if err != nil {
+		log.Fatalf("-mirrors: %v", err)
+	}
+	m.targets = append(m.targets, targets...)
 	var onlyRe *regexp.Regexp
-	var err error
 	if *only != "" {
 		if onlyRe, err = regexp.Compile(*only); err != nil {
 			log.Fatalf("-only: %v", err)
@@ -71,19 +93,53 @@ func main() {
 	if *discFile == "" {
 		*discFile = filepath.Join(*out, "discovery.json")
 	}
-	if err := checkHelm3(*helmBin); err != nil {
-		log.Fatal(err)
-	}
-
 	client := &http.Client{Timeout: *timeout}
-	if err := ping(client, pu.String()+"/v2/"); err != nil {
-		log.Fatalf("proxy not reachable: %v", err)
+	if !*discoverOnly {
+		if err := checkHelm3(*helmBin); err != nil {
+			log.Fatal(err)
+		}
+		if err := ping(client, pu.String()+"/v2/"); err != nil {
+			log.Fatalf("proxy not reachable: %v", err)
+		}
 	}
-	disc, cached, err := loadOrDiscover(*discFile, *refresh, client, strings.TrimSuffix(*ahBase, "/"), *deprecated)
-	if err != nil {
-		log.Fatal(err)
+	base := strings.TrimSuffix(*ahBase, "/")
+	var discs []*Discovery
+	var summaries []DiscoverySummary
+	for _, set := range sets {
+		path := discoveryPath(*out, *discFile, set)
+		var d *Discovery
+		var cached bool
+		switch set {
+		case setCNCF:
+			d, cached, err = loadOrDiscover(path, *refresh, client, base, *deprecated)
+		case setPopular:
+			d, cached, err = loadOrRun(path, *refresh, base, popularQuery(*deprecated, *top), func() (*Discovery, error) {
+				return discoverPopular(client, base, *deprecated, *top)
+			})
+		case setGraduated:
+			d, cached, err = loadOrRun(path, *refresh, base, graduatedQuery(*landscape, *deprecated), func() (*Discovery, error) {
+				return discoverGraduated(client, base, *landscape, *deprecated)
+			})
+		}
+		if err != nil {
+			log.Fatalf("set %s: %v", set, err)
+		}
+		d.Set = set
+		log.Printf("set %s: %d Helm packages (%s, cached=%v)", set, len(d.Packages), d.Query, cached)
+		if len(d.Unmatched) > 0 {
+			log.Printf("set %s: no Artifact Hub repository for %s", set, strings.Join(d.Unmatched, ", "))
+		}
+		discs = append(discs, d)
+		summaries = append(summaries, summarize(d, cached))
 	}
-	log.Printf("%d CNCF Helm packages (%s, cached=%v)", len(disc.Packages), disc.Query, cached)
+	pkgs, pkgSets := mergeSets(discs)
+	for i := range pkgs {
+		pkgs[i].Sets = pkgSets[pkgs[i].PackageID]
+	}
+	log.Printf("%d distinct packages across sets %s", len(pkgs), sets.String())
+	if *discoverOnly {
+		return
+	}
 
 	work, err := os.MkdirTemp("", "cncf-e2e-")
 	if err != nil {
@@ -91,8 +147,9 @@ func main() {
 	}
 	defer os.RemoveAll(work)
 	k := newChecker(pu, client, guardUpstream(client, *allowPrivate), *helmBin, work, *timeout, *retryDelay)
+	k.render, k.mirrors = *images, m
 
-	jobs := buildJobs(k, disc.Packages, *allVersions, onlyRe, *conc, *perHost)
+	jobs := buildJobs(k, pkgs, *allVersions, onlyRe, *conc, *perHost)
 	log.Printf("%d charts to check, concurrency %d, %d per host", len(jobs), *conc, *perHost)
 
 	ctx, stopSampling := context.WithCancel(context.Background())
@@ -122,19 +179,20 @@ func main() {
 		return a.Version < b.Version
 	})
 	rep := &Report{
-		Label:       *label,
-		Proxy:       pu.String(),
-		StartedAt:   start.UTC(),
-		WallSeconds: wall.Seconds(),
-		Concurrency: *conc,
-		PerHost:     *perHost,
-		AllVersions: *allVersions,
-		Discovery: DiscoverySummary{
-			Query: disc.Query, FetchedAt: disc.FetchedAt, Packages: len(disc.Packages), Cached: cached, Warning: disc.Warning,
-		},
-		Memory:   mem,
-		Counters: counters,
-		Results:  results,
+		Label:         *label,
+		Proxy:         pu.String(),
+		StartedAt:     start.UTC(),
+		WallSeconds:   wall.Seconds(),
+		Concurrency:   *conc,
+		PerHost:       *perHost,
+		AllVersions:   *allVersions,
+		Sets:          sets,
+		MirrorTargets: m.targets,
+		Images:        *images,
+		Discovery:     summaries,
+		Memory:        mem,
+		Counters:      counters,
+		Results:       results,
 	}
 	if err := rep.write(*out); err != nil {
 		// log.Fatal skips deferred calls.

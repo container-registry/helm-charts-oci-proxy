@@ -1,0 +1,4 @@
+image:
+  registry: docker.io
+  repository: bitnami/nginx
+  tag: 1.27.3-debian-12-r0

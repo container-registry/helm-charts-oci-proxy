@@ -202,9 +202,9 @@ func TestRewriteChart(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out bytes.Buffer
-			modified, err := rewriteChart(&out, bytes.NewReader(tgz), "chartproxy.example.com", log.New(io.Discard, "", 0))
-			if err != nil || modified != tc.modified {
-				t.Fatalf("rewriteChart: modified %v, %v; want %v", modified, err, tc.modified)
+			res, err := rewriteChart(t.Context(), &out, bytes.NewReader(tgz), rewritePlan{proxyHost: "chartproxy.example.com"}, log.New(io.Discard, "", 0))
+			if err != nil || res.modified() != tc.modified {
+				t.Fatalf("rewriteChart: modified %v, %v; want %v", res.modified(), err, tc.modified)
 			}
 			got := map[string]string{}
 			for _, d := range chartYAMLs(t, out.Bytes())["test-chart/Chart.yaml"].Dependencies {
@@ -372,7 +372,7 @@ func (s *blockingSource) Close() error {
 // closed; the rewrite must not be reading the body by then.
 func TestRewriteStream_CloseStopsReading(t *testing.T) {
 	src := &blockingSource{sent: make(chan struct{}), closed: make(chan struct{})}
-	rw := rewriteStream(src, "proxy.example.com", log.New(io.Discard, "", 0))
+	rw := rewriteStream(t.Context(), src, rewritePlan{proxyHost: "proxy.example.com"}, log.New(io.Discard, "", 0))
 	<-src.sent
 	rw.Close()
 	src.closeReturned.Store(true)
@@ -411,7 +411,7 @@ func unrewritableChart(t *testing.T) []byte {
 	zw := gzip.NewWriter(&gz)
 	_, _ = zw.Write(b)
 	_ = zw.Close()
-	if _, err := rewriteChart(io.Discard, bytes.NewReader(gz.Bytes()), "proxy.example.com", log.New(io.Discard, "", 0)); err == nil {
+	if _, err := rewriteChart(t.Context(), io.Discard, bytes.NewReader(gz.Bytes()), rewritePlan{proxyHost: "proxy.example.com"}, log.New(io.Discard, "", 0)); err == nil {
 		t.Fatal("the rewrite succeeded; the test chart proves nothing")
 	}
 	return gz.Bytes()
@@ -460,7 +460,7 @@ func TestRewrite_ChartYAMLPathIsNormalised(t *testing.T) {
 		{"demo/./Chart.yaml", chartWithDependency("demo", "https://top.example.com/charts")},
 	})
 	var out bytes.Buffer
-	if _, err := rewriteChart(&out, bytes.NewReader(tgz), "proxy.example.com", log.New(io.Discard, "", 0)); err != nil {
+	if _, err := rewriteChart(t.Context(), &out, bytes.NewReader(tgz), rewritePlan{proxyHost: "proxy.example.com"}, log.New(io.Discard, "", 0)); err != nil {
 		t.Fatal(err)
 	}
 	got := chartYAMLs(t, out.Bytes())
@@ -477,13 +477,14 @@ func TestRewrite_ChartYAMLPathIsNormalised(t *testing.T) {
 func TestRewrite_FailedSourceIsTriedLast(t *testing.T) {
 	tgz := tarballOf(t, [][2]string{{"demo/Chart.yaml", chartWithDependency("demo", "https://top.example.com/charts")}})
 	var rewritten bytes.Buffer
-	if _, err := rewriteChart(&rewritten, bytes.NewReader(tgz), "proxy.example.com", log.New(io.Discard, "", 0)); err != nil {
+	res, err := rewriteChart(t.Context(), &rewritten, bytes.NewReader(tgz), rewritePlan{proxyHost: "proxy.example.com"}, log.New(io.Discard, "", 0))
+	if err != nil {
 		t.Fatal(err)
 	}
 	m, base, _ := layerUpstream(t, map[string][]byte{"/a.tgz": []byte("not a gzip archive"), "/b.tgz": tgz})
 	d := holdLayer(m, "1.0.0", rewritten.Bytes(), false, base+"/a.tgz", base+"/b.tgz")
 	m.mu.Lock()
-	m.records[testRepo]["1.0.0"].layer.rewriteHost = "proxy.example.com"
+	m.records[testRepo]["1.0.0"].layer.replace = res.replace
 	m.mu.Unlock()
 	if _, err := readBlob(t, m, d); err == nil {
 		t.Fatal("first read of the broken source succeeded")
@@ -526,9 +527,9 @@ func TestRewrite_BackslashChartYAMLIsRewritten(t *testing.T) {
 	if _, err := readChartMetadata(bytes.NewReader(tgz)); err != nil {
 		t.Fatalf("readChartMetadata rejected the chart: %v", err)
 	}
-	modified, err := rewriteChart(io.Discard, bytes.NewReader(tgz), "proxy.example.com", log.New(io.Discard, "", 0))
-	if err != nil || !modified {
-		t.Fatalf("rewriteChart: modified %v, %v; want the chart's Chart.yaml rewritten", modified, err)
+	res, err := rewriteChart(t.Context(), io.Discard, bytes.NewReader(tgz), rewritePlan{proxyHost: "proxy.example.com"}, log.New(io.Discard, "", 0))
+	if err != nil || !res.modified() {
+		t.Fatalf("rewriteChart: modified %v, %v; want the chart's Chart.yaml rewritten", res.modified(), err)
 	}
 }
 
@@ -538,7 +539,7 @@ func TestRewrite_BackslashChartYAMLIsRewritten(t *testing.T) {
 // closed pipe surfaces from tw.WriteHeader.
 func TestRewriteStream_ClosedReaderIsNotARewriteFailure(t *testing.T) {
 	tgz := tarballOf(t, [][2]string{{"demo/Chart.yaml", chartWithDependency("demo", "https://top.example.com/charts")}})
-	rw := rewriteStream(io.NopCloser(bytes.NewReader(tgz)), "proxy.example.com", log.New(io.Discard, "", 0))
+	rw := rewriteStream(t.Context(), io.NopCloser(bytes.NewReader(tgz)), rewritePlan{proxyHost: "proxy.example.com"}, log.New(io.Discard, "", 0))
 	rw.Close()
 	if rw.err == nil {
 		t.Fatal("the rewrite did not fail writing to the closed pipe; the test proves nothing")

@@ -95,8 +95,8 @@ func (m *Manifests) openBlob(ctx context.Context, repo string, b blob) (io.ReadC
 			continue
 		}
 		blobsStreamed.Add(1)
-		if b.rewriteHost != "" {
-			body = rewriteStream(body, b.rewriteHost, m.log)
+		if b.replace != nil {
+			body = replayStream(body, b.replace)
 		}
 		// A republished upstream file fails at EOF, a broken one or a failed
 		// rewrite earlier; HandleBlobs then drops the connection before the last

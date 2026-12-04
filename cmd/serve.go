@@ -90,6 +90,11 @@ chart repositories and kept only in memory, so nothing survives a restart.`,
 				defer diag.Close()
 			}
 
+			imageCfg, err := cfg.images.build(ctx, l)
+			if err != nil {
+				l.Fatalln(err)
+			}
+
 			manifests := manifest.NewManifests(ctx, manifest.Config{
 				Debug:                cfg.debug,
 				CacheTTL:             cfg.manifestCacheTTL,
@@ -100,6 +105,7 @@ chart repositories and kept only in memory, so nothing survives a restart.`,
 				RewriteDependencies:  cfg.rewriteDeps,
 				ProxyHost:            cfg.proxyHost,
 				AllowPrivateNetworks: cfg.allowPrivateNetworks,
+				Images:               imageCfg,
 			}, indexCache, l)
 
 			s := &http.Server{
@@ -171,6 +177,7 @@ type serveConfig struct {
 	keyFile              string
 	shutdownTimeout      time.Duration
 	diagAddr             string
+	images               imageConfig
 }
 
 // loadServeConfig reads the environment and reports every invalid value, so a
@@ -195,6 +202,8 @@ func loadServeConfig() (serveConfig, error) {
 		diagAddr:             r.str("DIAG_ADDR", ""),
 	}
 	r.add(validateRewrite(c.rewriteDeps, c.proxyHost))
+	c.images = readImageConfig(&r)
+	c.images.allowPrivate = c.allowPrivateNetworks
 	return c, errors.Join(r.errs...)
 }
 

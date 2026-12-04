@@ -1,0 +1,44 @@
+## Fixture modelled on Bitnami valkey 2.2.3 values.
+global:
+  imageRegistry: ""
+  security:
+    allowInsecureImages: false
+
+## Bitnami Valkey image
+image:
+  registry: docker.io
+  repository: bitnami/valkey
+  tag: 8.0.2-debian-12-r0
+  digest: ""
+  pullPolicy: IfNotPresent
+
+sentinel:
+  enabled: false
+  image:
+    registry: docker.io
+    repository: bitnami/valkey-sentinel
+    tag: 8.0.2-debian-12-r0
+    digest: ""
+
+metrics:
+  enabled: false
+  image:
+    registry: docker.io
+    repository: bitnami/redis-exporter
+    tag: 1.67.0-debian-12-r0
+    digest: ""
+
+volumePermissions:
+  enabled: false
+  image:
+    registry: docker.io
+    repository: bitnami/os-shell
+    tag: 12-debian-12-r34
+    digest: ""
+
+kubectl:
+  image:
+    registry: docker.io
+    repository: bitnami/kubectl
+    tag: 1.32.0-debian-12-r0
+    digest: ""

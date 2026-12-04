@@ -1,0 +1,131 @@
+package images
+
+import "strings"
+
+// Reasons a reference is listed as unmapped.
+const (
+	ReasonNoMapping        = "no-mapping"
+	ReasonNestedArchive    = "nested-archive"
+	ReasonBlockScalar      = "block-scalar"
+	ReasonEscaped          = "escaped"
+	ReasonTemplate         = "template"
+	ReasonImplicitDisabled = "implicit-registry-disabled"
+	// ReasonImagesAnnotation marks every reference of a chart whose images
+	// annotation cannot be rewritten to match its rewritten values; none of
+	// its images is rewritten.
+	ReasonImagesAnnotation = "images-annotation"
+	// ReasonDockerHubRegistry marks a registry-only key naming Docker Hub
+	// without a namespace: an official image needs "library/" in front of a
+	// repository the key does not show.
+	ReasonDockerHubRegistry = "docker-hub-registry-only"
+)
+
+// Finding is one image reference found in a chart, rewritten or not. Its
+// reported form is completed by Resolve, because a reference without a tag is
+// reported with the appVersion of its chart, which a packager may place after
+// values.yaml in the archive.
+type Finding struct {
+	// Dir is the chart directory inside the archive the reference was found
+	// in, such as "cert-manager" or "valkey/charts/common".
+	Dir string
+	// Base is the reference as written, without tag or digest when they came
+	// from sibling keys; for a skipped value it is the value as written.
+	Base string
+	// Suffix is ":tag", "@digest" or both, as reported.
+	Suffix string
+	// NeedsAppVersion marks a reference without tag or digest.
+	NeedsAppVersion bool
+	// HostLen is the length of the registry host at the start of Base; 0 for
+	// an implicit docker.io reference.
+	HostLen int
+	// Target is set when the reference was rewritten.
+	Target string
+	// Library marks a Docker Hub repository without namespace.
+	Library bool
+	// Reason is set when the reference was not rewritten.
+	Reason string
+	// Host is the canonical registry host; empty for skipped values.
+	Host string
+	// Partial marks a finding that is not a pullable reference, see
+	// Rewritten.Partial.
+	Partial bool
+}
+
+// Repositories returns the reference without tag and digest as written and,
+// when it was rewritten, as rewritten.
+func (f Finding) Repositories() (from, to string) {
+	if f.Target == "" {
+		return f.Base, ""
+	}
+	rest := f.Base
+	if f.HostLen > 0 {
+		// A registry-only finding is the host alone.
+		rest = strings.TrimPrefix(f.Base[f.HostLen:], "/")
+	}
+	if f.Library {
+		rest = "library/" + rest
+	}
+	if rest == "" {
+		return f.Base, f.Target
+	}
+	return f.Base, f.Target + "/" + rest
+}
+
+// Rewritten is an entry of the rewritten annotation.
+type Rewritten struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	// Partial marks an entry that is not a pullable reference: a registry
+	// from a registry-only key, or a repository whose tag or digest is a
+	// template. It is reported but not pre-warmed.
+	Partial bool `json:"-"`
+}
+
+// Unmapped is an entry of the unmapped annotation.
+type Unmapped struct {
+	From   string `json:"from"`
+	Reason string `json:"reason"`
+	// Host is not part of the annotation; auto-provisioning needs it.
+	Host string `json:"-"`
+}
+
+// Report is what happened to the images of one chart, deduplicated, in the
+// order they were found.
+type Report struct {
+	Rewritten []Rewritten
+	Unmapped  []Unmapped
+}
+
+func (r Report) Empty() bool { return len(r.Rewritten) == 0 && len(r.Unmapped) == 0 }
+
+// Resolve turns findings into a report. appVersion returns the appVersion of
+// a chart directory.
+func Resolve(findings []Finding, appVersion func(dir string) string) Report {
+	var r Report
+	seenR := map[Rewritten]bool{}
+	seenU := map[Unmapped]bool{}
+	for _, f := range findings {
+		suffix := f.Suffix
+		if f.NeedsAppVersion {
+			if v := appVersion(f.Dir); v != "" {
+				suffix = ":" + v
+			}
+		}
+		from := f.Base + suffix
+		if f.Reason != "" {
+			u := Unmapped{From: from, Reason: f.Reason, Host: f.Host}
+			if !seenU[u] {
+				seenU[u] = true
+				r.Unmapped = append(r.Unmapped, u)
+			}
+			continue
+		}
+		_, to := f.Repositories()
+		e := Rewritten{From: from, To: to + suffix, Partial: f.Partial}
+		if !seenR[e] {
+			seenR[e] = true
+			r.Rewritten = append(r.Rewritten, e)
+		}
+	}
+	return r
+}

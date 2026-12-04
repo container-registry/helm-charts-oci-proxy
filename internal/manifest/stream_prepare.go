@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"path/filepath"
 
+	stderrors "errors"
+
 	"github.com/container-registry/helm-charts-oci-proxy/internal/errors"
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	helmregistry "helm.sh/helm/v3/pkg/registry"
@@ -48,9 +51,9 @@ func layerDescriptor(downloadURL string, d digest.Digest, size int64) ocispec.De
 // prepareStreamed builds the OCI manifest for a chart version from a single
 // streamed read of its tarball: the bytes are hashed and counted as they pass,
 // the chart is validated on the way, and only the config blob and the manifest
-// are kept. With rewriteHost set, the dependencies are rewritten in the same
-// pass. The layer is served later by streaming it from the upstream again.
-func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVer *repo.ChartVersion, downloadURL, reference, rewriteHost string) *errors.RegError {
+// are kept. The chart is rewritten by plan in the same pass. The layer is
+// served later by streaming it from the upstream again.
+func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVer *repo.ChartVersion, downloadURL, reference string, plan rewritePlan) *errors.RegError {
 	body, err := m.openUpstream(ctx, downloadURL)
 	if err != nil {
 		return downloadError(err, "MANIFEST_UNKNOWN")
@@ -73,16 +76,22 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 	served := counter
 	var archive io.Reader = br
 	var rw *rewriteReader
-	if rewriteHost != "" {
-		rw = rewriteStream(struct {
+	if plan.active() {
+		rw = rewriteStream(ctx, struct {
 			io.Reader
 			io.Closer
-		}{br, body}, rewriteHost, m.log)
+		}{br, body}, plan, m.log)
 		defer rw.Close()
 		served = newHashingReader(rw)
 		archive = served
 	}
 	chartMeta, err := readChartMetadata(archive)
+	invalid := err != nil
+	if err == nil {
+		// The layer digest covers every byte, including what follows the tar
+		// end. A rewrite can still fail here, after the last entry.
+		_, err = io.Copy(io.Discard, archive)
+	}
 	if err != nil {
 		if rw != nil {
 			rw.Close()
@@ -90,25 +99,59 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 		if counter.n > maxDownloadSize {
 			return upstreamError("upstream %s response exceeds %d bytes", downloadURL, maxDownloadSize)
 		}
+		if rw != nil {
+			// Only a chart that is served without its image rewrite counts as an
+			// image rewrite failure; one that fails anyway is not valid.
+			ie, ok := rw.imagesFailed()
+			// Longer image references can push a chart over Helm's total size
+			// limit, so an invalid rewritten chart gets one try without them.
+			if !ok && stderrors.Is(err, errChartTooLarge) && plan.images != nil && rw.res.modified() {
+				ie, ok = imageError{error: err}, true
+			}
+			if ok {
+				plan.images, plan.imagesDropped = nil, ie.dropped
+				if rerr := m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, plan); rerr != nil {
+					return rerr
+				}
+				imageRewriteFailures.Add(1)
+				m.log.Printf("warning: failed to rewrite the images of %s, serving them unchanged: %v", downloadURL, ie)
+				return nil
+			}
+		}
 		// A chart whose dependencies cannot be rewritten is served as published.
 		if rw != nil && rw.failed() {
 			m.log.Printf("warning: failed to rewrite dependencies of %s, serving the original: %v", downloadURL, err)
-			return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, "")
+			return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, rewritePlan{imagesDropped: plan.imagesDropped})
 		}
-		return upstreamError("upstream %s did not return a valid chart archive: %v", downloadURL, err)
-	}
-	// The layer digest covers every byte, including what follows the tar end.
-	if _, err := io.Copy(io.Discard, archive); err != nil {
+		if invalid {
+			return upstreamError("upstream %s did not return a valid chart archive: %v", downloadURL, err)
+		}
 		return upstreamError("reading upstream %s: %v", downloadURL, err)
 	}
 	if counter.n > maxDownloadSize {
 		return upstreamError("upstream %s response exceeds %d bytes", downloadURL, maxDownloadSize)
 	}
 	m.checkIndexDigest(chartVer, counter.d.Digest().Encoded())
-	// A chart without dependencies to rewrite keeps the upstream's bytes.
-	if rw != nil && !rw.modified {
-		served, rewriteHost = counter, ""
+	layer := &blob{urls: []string{downloadURL}, source: counter.d.Digest()}
+	report := images.Report{Unmapped: plan.imagesDropped}
+	if rw != nil {
+		if plan.images != nil {
+			report = rw.res.report()
+		}
+		if rw.res.modified() {
+			layer.replace = rw.res.replace
+		} else {
+			// A chart without anything to rewrite keeps the upstream's bytes.
+			served = counter
+		}
 	}
-	layer := layerDescriptor(downloadURL, served.d.Digest(), served.n)
-	return m.storeChart(repoKey, chartVer, reference, chartMeta, layer, rewriteHost, downloadURL)
+	layer.digest, layer.size = served.d.Digest(), served.n
+	desc := layerDescriptor(downloadURL, layer.digest, layer.size)
+	if rerr := m.storeChart(repoKey, chartVer, reference, chartMeta, desc, layer, imageAnnotations(report)); rerr != nil {
+		return rerr
+	}
+	if plan.images != nil || plan.imagesDropped != nil {
+		m.imagesPrepared(repoKey, chartVer.Version, report)
+	}
+	return nil
 }

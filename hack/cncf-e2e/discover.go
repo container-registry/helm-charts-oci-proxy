@@ -2,12 +2,9 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
-	"os"
 	"strconv"
 	"time"
 )
@@ -20,6 +17,8 @@ type Package struct {
 	Name       string `json:"name"`
 	Version    string `json:"version"`
 	Deprecated bool   `json:"deprecated"`
+	// Sets lists the input sets that selected the package; filled after discovery.
+	Sets       []string `json:"-"`
 	Repository struct {
 		Name             string `json:"name"`
 		URL              string `json:"url"`
@@ -29,42 +28,27 @@ type Package struct {
 
 // Discovery is cached to disk so reruns do not query Artifact Hub again.
 type Discovery struct {
+	Set       string    `json:"set,omitempty"`
 	FetchedAt time.Time `json:"fetched_at"`
 	Query     string    `json:"query"`
-	Total     int       `json:"total"`
-	Packages  []Package `json:"packages"`
-	Warning   string    `json:"warning,omitempty"`
+	// Source is the Artifact Hub base URL the discovery was made against.
+	Source   string    `json:"source,omitempty"`
+	Total    int       `json:"total"`
+	Packages []Package `json:"packages"`
+	Warning  string    `json:"warning,omitempty"`
+	// Projects, Unmatched and NoPackages describe the graduated set's mapping
+	// from CNCF landscape projects to Artifact Hub repositories.
+	Projects   []ProjectMatch `json:"projects,omitempty"`
+	Unmatched  []string       `json:"unmatched,omitempty"`
+	NoPackages []string       `json:"no_packages,omitempty"`
 }
 
 func loadOrDiscover(path string, refresh bool, c *http.Client, base string, deprecated bool) (*Discovery, bool, error) {
-	if !refresh {
-		raw, err := os.ReadFile(path)
-		if err == nil {
-			var d Discovery
-			if err := json.Unmarshal(raw, &d); err != nil {
-				return nil, false, fmt.Errorf("%s: %w", path, err)
-			}
-			if d.Query == discoveryQuery(deprecated) {
-				return &d, true, nil
-			}
-			log.Printf("%s holds query %q, want %q; querying Artifact Hub again", path, d.Query, discoveryQuery(deprecated))
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, false, err
-		}
+	d, cached, err := loadOrRun(path, refresh, base, discoveryQuery(deprecated), func() (*Discovery, error) { return discover(c, base, deprecated) })
+	if d != nil {
+		d.Set = setCNCF
 	}
-	d, err := discover(c, base, deprecated)
-	if err != nil {
-		return nil, false, err
-	}
-	// An incomplete package list must not outlive this run.
-	if d.Warning != "" {
-		return d, false, nil
-	}
-	raw, err := json.MarshalIndent(d, "", "  ")
-	if err != nil {
-		return nil, false, err
-	}
-	return d, false, os.WriteFile(path, raw, 0o644)
+	return d, cached, err
 }
 
 // discoveryQuery is the search the Artifact Hub UI runs for ?kind=0&cncf=true.
@@ -108,52 +92,26 @@ func discover(c *http.Client, base string, deprecated bool) (*Discovery, error) 
 
 func discoverOnce(c *http.Client, base string, deprecated bool) (*Discovery, error) {
 	q := discoveryQuery(deprecated)
-	d := &Discovery{FetchedAt: time.Now().UTC(), Query: q}
-	seen := map[string]bool{}
-	for offset := 0; ; offset += pageSize {
-		u := fmt.Sprintf("%s/api/v1/packages/search?%s&limit=%d&offset=%d", base, q, pageSize, offset)
-		page, total, err := searchPage(c, u)
-		if err != nil {
-			return nil, err
-		}
-		d.Total = total
-		for _, p := range page {
-			if !seen[p.PackageID] {
-				seen[p.PackageID] = true
-				d.Packages = append(d.Packages, p)
-			}
-		}
-		if len(page) == 0 || offset+pageSize >= total {
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
+	pkgs, total, err := searchAll(c, base, q, 0)
+	if err != nil {
+		return nil, err
 	}
-	return d, nil
+	return &Discovery{Set: setCNCF, FetchedAt: time.Now().UTC(), Query: q, Packages: pkgs, Total: total}, nil
 }
 
 func searchPage(c *http.Client, u string) ([]Package, int, error) {
-	req, err := http.NewRequest(http.MethodGet, u, nil)
+	body, h, err := ahGet(c, u)
 	if err != nil {
 		return nil, 0, err
 	}
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := c.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, 0, fmt.Errorf("%s: HTTP %d: %s", u, resp.StatusCode, b)
-	}
-	total, err := strconv.Atoi(resp.Header.Get("Pagination-Total-Count"))
+	total, err := strconv.Atoi(h.Get("Pagination-Total-Count"))
 	if err != nil {
 		return nil, 0, fmt.Errorf("%s: Pagination-Total-Count: %w", u, err)
 	}
 	var page struct {
 		Packages []Package `json:"packages"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+	if err := json.Unmarshal(body, &page); err != nil {
 		return nil, 0, fmt.Errorf("%s: %w", u, err)
 	}
 	return page.Packages, total, nil
