@@ -21,6 +21,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
+	"helm.sh/helm/v3/pkg/chart/loader"
 )
 
 // switchableSource is a mapping source whose snapshot a test can replace.
@@ -510,5 +511,25 @@ func TestImages_RegistryOnlyKeyIsReportedNotPrewarmed(t *testing.T) {
 	defer sink.mu.Unlock()
 	if len(sink.rewritten) != 2 || sink.rewritten[1].Partial != true || sink.rewritten[0].Partial {
 		t.Errorf("handed to pre-warming %+v", sink.rewritten)
+	}
+}
+
+// A rewrite can push a chart that fits Helm's total size limit over it; the
+// chart is then served with its images unchanged rather than not at all.
+func TestImages_RewriteOverChartSizeLimitServesImagesUnchanged(t *testing.T) {
+	chartYAML := "apiVersion: v2\nname: demo\nversion: 1.0.0\n"
+	values := "image: quay.io/a/b:1\n"
+	tgz := tarballOf(t, [][2]string{{"demo/Chart.yaml", chartYAML}, {"demo/values.yaml", values}})
+	old := loader.MaxDecompressedChartSize
+	t.Cleanup(func() { loader.MaxDecompressedChartSize = old })
+	loader.MaxDecompressedChartSize = int64(len(chartYAML)+len(values)) + 1
+	f, _, _ := newImageFixture(t, tgz)
+	before := imageRewriteFailures.Value()
+	_, body := f.manifest(t, "")
+	if d := manifestOf(t, body).Layers[0].Digest; d != digest.FromBytes(tgz) {
+		t.Fatalf("layer %s, want the upstream archive", d)
+	}
+	if got := imageRewriteFailures.Value() - before; got != 1 {
+		t.Errorf("image_rewrite_failures grew by %d, want 1", got)
 	}
 }

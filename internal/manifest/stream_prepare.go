@@ -100,7 +100,13 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 		if rw != nil {
 			// Only a chart that is served without its image rewrite counts as an
 			// image rewrite failure; one that fails anyway is not valid.
-			if ie, ok := rw.imagesFailed(); ok {
+			ie, ok := rw.imagesFailed()
+			// Longer image references can push a chart over Helm's total size
+			// limit, so an invalid rewritten chart gets one try without them.
+			if !ok && invalid && plan.images != nil && rw.res.modified() {
+				ie, ok = imageError{error: err}, true
+			}
+			if ok {
 				plan.images, plan.imagesDropped = nil, ie.dropped
 				if rerr := m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, plan); rerr != nil {
 					return rerr
