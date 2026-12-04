@@ -47,8 +47,9 @@ When `REWRITE_IMAGES=true`, every chart version the proxy prepares goes through 
 
 1. **Discover.** The proxy walks `values.yaml` of the chart and of every subchart directory under `charts/`, and
    collects image references from the keys `registry`, `repository`, `image`, `tag` and `digest`, including
-   single-string forms such as `image: "ghcr.io/x/y:1"`. YAML anchors, aliases and `<<` merge keys are followed.
-   It also reads the `images` and `artifacthub.io/images` annotations of `Chart.yaml`.
+   single-string forms such as `image: "ghcr.io/x/y:1"`, and from the other layouts listed in
+   [Supported layouts](#supported-layouts). YAML anchors, aliases and `<<` merge keys are followed.
+   It also reads the `images`, `artifacthub.io/images` and `helm.sh/images` annotations of `Chart.yaml`.
 2. **Map.** Each reference's registry host is looked up in the mapping, a table of
    `upstream registry host -> target`. A target is `host[:port][/path]`, for example
    `harbor.example.com/quay-proxy`. Its host is a name or an IPv4 address; a bracketed IPv6 address such as
@@ -69,6 +70,38 @@ Example, with `quay.io` mapped to `harbor.example.com/quay-proxy`:
 | Before | `repository: quay.io/jetstack/cert-manager-controller` | `quay.io/jetstack/cert-manager-controller:v1.17.1` |
 | After | `repository: harbor.example.com/quay-proxy/jetstack/cert-manager-controller` | `harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1` |
 
+### Supported layouts
+
+Discovery is static: the proxy reads `values.yaml` and never renders the chart. These layouts are recognized. In
+the examples, `quay.io` and `ghcr.io` are mapped.
+
+| Layout | Example (chart) | What is rewritten |
+|---|---|---|
+| `repository` or `image` string, optional `registry`, `tag`, `digest` | `image: {registry: docker.io, repository: bitnami/valkey}` | the registry part, in `registry` or at the start of the string |
+| `name` instead of `repository`, when the map is an image: a sibling `registry`, `repository`, `tag`, `digest` or `hub` key, or the map's own key is `image` or ends in `Image` | linkerd `proxy.image.name: cr.l5d.io/linkerd/proxy`; dapr-dashboard `registry: docker.io/daprio` + `name: dashboard` | as for `repository`. A `name` without a host is never treated as Docker Hub: the templates prepend a registry from another key |
+| `hub` string next to `image` (istio) | ztunnel `hub: docker.io/istio`, `image: ztunnel` | the host in `hub` |
+| `defaultRegistry` next to an empty or null `registry` (kyverno) | `registry: ~`, `defaultRegistry: ghcr.io`, `repository: kyverno/readiness-checker` | the host in `defaultRegistry` |
+| Registry-only keys, exact paths: top-level `imageRegistry` and `defaultRegistry`; `global.imageRegistry`, `global.registry`, `global.image.registry`; `global.hub` at any depth | cert-manager 1.21 `imageRegistry: quay.io`; linkerd-viz `defaultRegistry: cr.l5d.io/linkerd`; dapr `global.registry: ghcr.io/dapr`; ingress-nginx `global.image.registry`; istiod `_internal_defaults_do_not_set.global.hub` | the host of the value; a path such as `/dapr` stays |
+| Static registry with a templated `tag` or `digest` | grafana `registry: docker.io`, `tag: "{{ .Chart.AppVersion }}-distroless"` | the registry; the reference is reported without the templated part |
+| Camel-case key ending in `Image` holding a reference | linkerd `controllerImage: cr.l5d.io/linkerd/controller`, `pauseImage: "registry.k8s.io/pause:3.2"`; headlamp `baseImage: node:lts-alpine` | the registry part of the string |
+| Reference strings as children of an `image` or `images` map that is no image itself, optional shared `tag` | cubefs `image.csi_driver: ghcr.io/cubefs/cfs-csi-driver:3.2.0.150.0`; keda-add-ons-http `images.operator: ghcr.io/kedacore/http-add-on-operator` | the registry part of the string |
+| `registry` without a host, a Docker Hub namespace | linkerd-viz `prometheus.image.registry: prom` | with `REWRITE_IMPLICIT_REGISTRY=true` only: the target is inserted, `prom` becomes `<target>/prom` |
+
+For the two key-shape layouts a string counts as a reference only when it has a registry host, or a tag or digest:
+`defaultImage: default` is not one. Without a host it follows the implicit docker.io rule
+([chapter 7](#7-implicit-dockerio-images)).
+
+These look similar and are deliberately **not** rewritten:
+
+| Value | Why |
+|---|---|
+| kyverno `config.defaultRegistry: docker.io` | the registry kyverno's policies mutate image references to, not an image of the chart |
+| external-dns `registry: txt` | the DNS ownership registry type |
+| traefik `hub:` map | Traefik Hub settings, not a registry |
+| `imageRegistry`, `defaultRegistry` or `registry` anywhere else, such as `component.imageRegistry` or a top-level `image.registry` without a repository | registry-only keys are matched by exact path, never by name suffix |
+| A registry-only key holding Docker Hub without a namespace, such as `defaultRegistry: docker.io` | an official image needs `library/` inside a repository the key does not show; reported with reason `docker-hub-registry-only` |
+| Images written in `templates/`, container arguments, ConfigMap or CRD fields | discovery reads `values.yaml` only |
+
 ### Rules that hold for every chart
 
 - Rewriting is process-wide. Prepared charts are cached and shared by all clients, so there is no per-request
@@ -77,8 +110,9 @@ Example, with `quay.io` mapped to `harbor.example.com/quay-proxy`:
 - The repository path is never flattened or shortened. `quay.io/jetstack/x` becomes `<target>/jetstack/x`.
 - A Docker Hub repository with a single path segment gets `library/` inserted: `docker.io/nginx` becomes
   `harbor.example.com/dockerhub-proxy/library/nginx`.
-- Values containing `{{` (templates), block scalars, and values with escape sequences in the registry part are
-  skipped and reported. Values containing `://` are URLs, not image references, and are ignored.
+- Registries or repositories containing `{{` (templates), block scalars, and values with escape sequences in the
+  registry part are skipped and reported. A templated `tag` or `digest` does not stop the rewrite of a static
+  registry. Values containing `://` are URLs, not image references, and are ignored.
 - Images that appear only inside `templates/`, not in `values.yaml`, are not discovered and not rewritten.
 - A chart in which nothing was rewritten is served byte for byte as upstream: its chart layer has the same digest
   as with rewriting disabled. The manifest digest still differs when the manifest lists unmapped references.
@@ -279,7 +313,7 @@ The OCI manifest the proxy serves carries two annotations. Each value is a JSON 
 
 | Annotation | Content |
 |---|---|
-| `io.container-registry.chartproxy.images.rewritten` | list of `{"from": "<original reference>", "to": "<rewritten reference>"}`, one entry per distinct pair; a reference found in both `values.yaml` and the `images` annotation appears once |
+| `io.container-registry.chartproxy.images.rewritten` | list of `{"from": "<original reference>", "to": "<rewritten reference>"}`, one entry per distinct pair; a reference found in both `values.yaml` and the `images` annotation appears once. A registry-only key appears as its value, `{"from": "quay.io", "to": "harbor.example.com/quay-proxy"}` or `{"from": "ghcr.io/dapr", "to": "harbor.example.com/ghcr-proxy/dapr"}`, and a reference with a templated tag or digest without them |
 | `io.container-registry.chartproxy.images.unmapped` | list of `{"from": "<reference or path>", "reason": "<reason>"}` |
 
 Reasons in `unmapped`:
@@ -293,6 +327,13 @@ Reasons in `unmapped`:
 | `implicit-registry-disabled` | the reference has no registry and `REWRITE_IMPLICIT_REGISTRY=false`, or it has a sibling `registry` key (chapter 7) |
 | `nested-archive` | `from` is a `charts/*.tgz` archive inside the chart; it is passed through unchanged |
 | `images-annotation` | the chart's `images` annotation could not be rewritten to match its rewritten `values.yaml` (chapter 5), so none of the chart's images was rewritten |
+| `docker-hub-registry-only` | `from` is the value of a registry-only key that names Docker Hub without a namespace; see [Supported layouts](#supported-layouts) |
+
+A registry-only key without a mapping is listed with its value, for example
+`{"from": "cr.l5d.io/linkerd", "reason": "no-mapping"}`; auto-provisioning (chapter 9) sees its host. Images whose
+`name` lacks a host, such as cert-manager's `name: cert-manager-controller`, are listed as
+`implicit-registry-disabled`: the rendered image takes its registry from a registry-only key, which has its own
+entry.
 
 An annotation is omitted when its list is empty. With `REWRITE_IMAGES=false` neither is present.
 
@@ -448,7 +489,9 @@ The install dry run completes and the grep count is `0`: no error and no warning
     https://chartproxy.example.com/v2/charts.example.com/bitnami/valkey/manifests/2.2.3 | jq -r '.annotations.images'
   ```
 
-- `artifacthub.io/images`, where a chart has it, is rewritten the same way.
+- `artifacthub.io/images` and `helm.sh/images` (HIP-0015, a draft with the same `{name, image}` entries), where a
+  chart has them, are rewritten the same way. Neither is part of the check above: Bitnami's guard reads only
+  `images`.
 
 ## 6. Registry inside repository and tags from appVersion
 
@@ -536,8 +579,14 @@ Therefore:
 - With `REWRITE_IMPLICIT_REGISTRY=false` (default), references without a registry are not rewritten and are
   reported as `unmapped` with reason `implicit-registry-disabled`.
 - With `REWRITE_IMPLICIT_REGISTRY=true`, they are treated as `docker.io` and rewritten, but only when no sibling
-  `registry` key exists in the same map. With one, even an empty one, the templates compose the registry
-  themselves; the reference stays unchanged and is listed with reason `implicit-registry-disabled`.
+  `registry`, `hub` or `defaultRegistry` key exists in the same map, and only when the `values.yaml` has no
+  registry-only key with a value ([Supported layouts](#supported-layouts)). With either, the templates compose
+  the registry themselves; the reference stays unchanged and is listed with reason `implicit-registry-disabled`.
+  ingress-nginx is such a chart: its `global.image.registry` is rewritten instead.
+- A `name` key without a host is never treated as `docker.io`.
+- A `registry` value without a host, such as `registry: prom`, is a Docker Hub namespace. With
+  `REWRITE_IMPLICIT_REGISTRY=true` the target is inserted in front of it; with `false` the reference is listed with
+  reason `implicit-registry-disabled`.
 
 ### Steps
 
@@ -591,7 +640,9 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
 ### Behaviour
 
 - `PREWARM_IMAGES=true`: after a chart is rewritten and served, the proxy requests the manifest of every
-  rewritten image through its target, by tag, or by digest for a reference that has only a digest. For a
+  rewritten image through its target, by tag, or by digest for a reference that has only a digest. Entries that
+  name no pullable image are skipped: the value of a registry-only key, and a reference whose tag or digest is a
+  template. For a
   multi-platform image it also requests each platform manifest. Harbor stores each requested artifact in the
   proxy cache project.
 - `PREWARM_REFERENCE` decides how a reference with both a tag and a digest, such as
@@ -830,7 +881,8 @@ helm template v oci://chartproxy.example.com/charts.example.com/bitnami/valkey -
 ```
 
 The proxy does not set it. Leave it empty to get the rewritten registries, or point it at the proxy cache
-project yourself.
+project yourself. A non-empty `global.imageRegistry` in the chart's own `values.yaml` is rewritten like any other
+registry-only key.
 
 ### Chart digests and `.prov` signatures change
 
@@ -853,9 +905,11 @@ listed in `unmapped` with reason `nested-archive`. Its images are pulled from up
 
 ### Images outside `values.yaml`
 
-Images written directly in templates, values that contain `{{`, and URLs containing `://` are not rewritten. Compare
-`helm template` output with the `rewritten` annotation: a rendered image that is in neither list was not
-discovered.
+Images written directly in templates, registries or repositories that contain `{{`, URLs containing `://`, and
+keys outside [Supported layouts](#supported-layouts) are not rewritten. A registry hard-coded in a template as a
+default for an empty `registry` value (oauth2-proxy, longhorn, traefik) is also not seen. Compare `helm template`
+output with the `rewritten` annotation: a rendered image that is in neither list was not discovered.
+`hack/cncf-e2e` with `-mirrors` measures this over many charts.
 
 ### Private proxy cache projects need image pull secrets
 

@@ -317,6 +317,75 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
     warms the wrong image once the tag moved; the operator decides. References with only a tag or
     only a digest are unaffected.
 
+## Decisions (2026-12-04): more value layouts
+
+Source: a static census of the 204 classic-repository charts of the bulk run and a review of the discovery code of
+helmper, distribution-tooling-for-helm, charts-syncer, helm-images, Renovate, Artifact Hub, hauler and Zarf. No code
+was taken from dt and charts-syncer (Broadcom license) or Renovate (AGPL); only the ideas.
+
+11. **Registry-only keys come from an exact allowlist**, never from a name suffix: top-level `imageRegistry` and
+    `defaultRegistry`, `global.imageRegistry`, `global.registry`, `global.image.registry`, and `global.hub` at any
+    depth (istio nests its values under `_internal_defaults_do_not_set`). The census has real look-alikes that a
+    suffix rule would rewrite: kyverno `config.defaultRegistry: docker.io` is the registry its policies mutate image
+    references to, external-dns `registry: txt` is a DNS ownership registry, traefik `hub` is a map of Traefik Hub
+    settings, and eck-operator `config.containerRegistry` is read by the operator at runtime. The value is
+    `host[:port][/path]`; its host is rewritten when mapped and the path stays (`ghcr.io/dapr`). The finding is
+    the value itself, reported as `{"from": "quay.io", "to": "<target>"}` or as unmapped with its host, and marked
+    partial: it is not pre-warmed, because no reference can be composed without reading the templates. Docker Hub
+    without a namespace is not rewritten (reason `docker-hub-registry-only`): official images need `library/` in a
+    repository the key does not show.
+12. **A chart-wide registry disables implicit docker.io** for its values file. A file with a registry-only key holding
+    a registry composes registries in its templates; ingress-nginx renders
+    `global.image.registry/ingress-nginx/controller`, and an inserted docker.io target doubled the registry with
+    `REWRITE_IMPLICIT_REGISTRY=true`. The old bulk classifier counted that as missed, not as doubled.
+13. **`name` is a repository alias** only with image evidence: a sibling `registry`, `repository`, `tag`, `digest`
+    or `hub`, or the map's own key `image` or a camelCase `...Image`. A `name` without a host never gets implicit
+    docker.io: cert-manager 1.21 and linkerd-viz compose it with another key.
+14. **Registry aliases in an image map**: a string `hub` (istio), and `defaultRegistry` when `registry` is empty or
+    null (kyverno's `_image.tpl`: `default (default .image.defaultRegistry .globalRegistry) .image.registry`).
+15. **A templated tag or digest no longer skips the entry**; the static registry is rewritten and the reference is
+    reported without the templated part, marked partial (grafana `tag: "{{ .Chart.AppVersion }}-distroless"`).
+16. **References found by key shape**: strings under a camelCase key ending in `Image` (Renovate matches `/image$/i`;
+    we stay case-sensitive so that `someimage` or `Image` do not match), and strings under an `image` or `images`
+    map that is no image itself, with an optional shared `tag`. Such a string must have a registry host, or a tag
+    or digest; a bare word is not a reference.
+17. **A `registry` value without a host is a Docker Hub namespace** (linkerd-viz `registry: prom`), rewritten only
+    with `REWRITE_IMPLICIT_REGISTRY=true`. The census has two charts with it. The earlier doubled-registry cases
+    (airflow, artifact-hub, gitea: a parent overriding a subchart's repository) do not involve it.
+18. **`helm.sh/images` is read again.** It is HIP-0015, still a draft and not in Helm's source (the review log
+    below), but Artifact Hub, hauler and Zarf read it, and its entries are `{name, image}` like
+    `artifacthub.io/images`, with an optional `dependency`. It is informational, so the Bitnami consistency check
+    keeps reading only `images`.
+19. **Bulk metric.** The old walk coverage counted an image listed as unmapped as found, even when its registry was
+    mirrored, and left out charts without annotations. `hack/cncf-e2e -mirrors` now reports rewrite coverage
+    (rewritten / images of mirrored registries) and discovery coverage, and a cause for each miss.
+
+Bulk check after these decisions (2026-12-04, `hack/cncf-e2e -set popular,graduated`, same Artifact Hub discovery for
+all runs, 204 charts checked, 192 rendered, mirrors for docker.io, quay.io, ghcr.io and registry.k8s.io given with
+`-mirrors`; "before" is 18435c7). Rewrite coverage counts the rendered images of mirrored registries that were
+rewritten to the same reference:
+
+| Setting | Before | After |
+|---|---|---|
+| `REWRITE_IMPLICIT_REGISTRY=false` | 217 of 382 (56.8%), 0 doubled | 266 of 381 (69.8%), 0 doubled |
+| `REWRITE_IMPLICIT_REGISTRY=true` | 279 of 383 (72.8%), 7 doubled, 6 wrong | 340 of 382 (89.0%), 5 doubled, 0 wrong |
+
+Discovery coverage (rendered images listed in either annotation) went from 76.1% to 96.0% with the default. The
+93.1% of the first bulk check counted unmapped images of mirrored registries as covered. "Wrong" were istio images:
+implicit rewriting turned `image: pilot` into a full reference that the template used as is, losing `istio/` and
+the tag, which the old classifier counted as rewritten. The 5 doubled ones left are the airflow, artifact-hub and
+gitea cases above (a parent overriding a subchart's repository); ingress-nginx's 2 are fixed by decision 12. No
+chart lost a rewritten image. Remaining misses with the default: 97 `implicit-registry-disabled` (the setting), 10 in
+helm test hooks, 7 not discovered (opentelemetry-ebpf's registry-only top-level `image.registry: otel`, which is not on
+the allowlist; busybox and curl literals in templates; istio gateway's placeholder `auto`). With implicit on, 16 stay
+`implicit-registry-disabled` (a `name` without host such as linkerd-jaeger, an empty `registry` with a template default
+such as longhorn, jaeger, nats) and 11 are not discovered (template literals and defaults: traefik, consul, airflow,
+gatekeeper, opentelemetry-ebpf).
+
+Not done, by decision: rendering in the request path, container arguments, ConfigMap and CRD fields,
+`Images.lock`, `version`/`sha` aliases, `enabled` pruning, fuzzy candidates checked with HEAD, and registry
+defaults hard-coded in templates (oauth2-proxy, longhorn, traefik).
+
 ## Review log
 
 - Corrected "go-containerregistry is already a dependency": it is not in go.mod or go.sum; marked
