@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -30,6 +32,14 @@ func (s *Mapping) Lookup(host string) (string, bool) {
 	}
 	t, ok := s.m[CanonicalHost(host)]
 	return t, ok
+}
+
+// Hosts returns the mapped registry hosts, sorted.
+func (s *Mapping) Hosts() []string {
+	if s == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(s.m))
 }
 
 func (s *Mapping) Len() int {

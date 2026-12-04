@@ -74,8 +74,12 @@ func main() {
 	if err := validTarget(*target); err != nil {
 		log.Fatal(err)
 	}
+	m, err := parseMirrors(*mirrorList)
+	if err != nil {
+		log.Fatalf("-mirrors: %v", err)
+	}
+	m.targets = append(m.targets, targets...)
 	var onlyRe *regexp.Regexp
-	var err error
 	if *only != "" {
 		if onlyRe, err = regexp.Compile(*only); err != nil {
 			log.Fatalf("-only: %v", err)
@@ -145,11 +149,6 @@ func main() {
 	}
 	defer os.RemoveAll(work)
 	k := newChecker(pu, client, guardUpstream(client, *allowPrivate), *helmBin, work, *timeout, *retryDelay)
-	m, err := parseMirrors(*mirrorList)
-	if err != nil {
-		log.Fatalf("-mirrors: %v", err)
-	}
-	m.targets = append(m.targets, targets...)
 	k.render, k.mirrors = *images, m
 
 	jobs := buildJobs(k, pkgs, *allVersions, onlyRe, *conc, *perHost)

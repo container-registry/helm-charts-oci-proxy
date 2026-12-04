@@ -1,8 +1,9 @@
 package main
 
 import (
-	"fmt"
 	"strings"
+
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
 )
 
 // mirrors are the registries the proxy under test maps, from -mirrors (the
@@ -16,29 +17,16 @@ type mirrors struct {
 	sources map[string]bool
 }
 
-func canonicalHost(h string) string {
-	switch h = strings.ToLower(h); h {
-	case "index.docker.io", "registry-1.docker.io", "hub.docker.com":
-		return "docker.io"
-	}
-	return h
-}
-
-// parseMirrors reads IMAGE_MIRRORS syntax: comma-separated <host>=<target>.
+// parseMirrors reads -mirrors with the proxy's own IMAGE_MIRRORS parser, so a
+// value the proxy refuses is refused here too.
 func parseMirrors(s string) (*mirrors, error) {
+	mapping, err := images.ParseMirrors(s)
+	if err != nil {
+		return nil, err
+	}
 	m := &mirrors{sources: map[string]bool{}}
-	for _, e := range strings.Split(s, ",") {
-		if e = strings.TrimSpace(e); e == "" {
-			continue
-		}
-		host, target, ok := strings.Cut(e, "=")
-		host, target = canonicalHost(strings.TrimSpace(host)), strings.TrimSuffix(strings.TrimSpace(target), "/")
-		if !ok || host == "" || target == "" || strings.Contains(target, "://") {
-			return nil, fmt.Errorf("mirror %q: want <registry host>=<host[:port][/path]>", e)
-		}
-		if m.sources[host] {
-			return nil, fmt.Errorf("mirror %q: %s is mapped twice", e, host)
-		}
+	for _, host := range mapping.Hosts() {
+		target, _ := mapping.Lookup(host)
 		m.sources[host] = true
 		m.targets = append(m.targets, target)
 		m.pairs = append(m.pairs, [2]string{host, target})
@@ -52,7 +40,7 @@ func (m *mirrors) mirrored(ref string) bool {
 		return false
 	}
 	host, _, _ := strings.Cut(normalizeRef(ref), "/")
-	return m.sources[canonicalHost(host)]
+	return m.sources[images.CanonicalHost(host)]
 }
 
 // original returns the upstream reference a rewritten one stands for,

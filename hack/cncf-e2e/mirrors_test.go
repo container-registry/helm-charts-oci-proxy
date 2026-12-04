@@ -20,7 +20,10 @@ func TestParseMirrors(t *testing.T) {
 	if !reflect.DeepEqual(m.targets, []string{"mirror.example.com/dockerhub", "mirror.example.com/quay"}) {
 		t.Errorf("targets %v", m.targets)
 	}
-	for _, bad := range []string{"quay.io", "=x.example.com", "quay.io="} {
+	// The proxy refuses these at startup, so a run must not compute coverage
+	// for them.
+	for _, bad := range []string{"quay.io", "=x.example.com", "quay.io=", "https://quay.io=mirror.example.com/q",
+		"quay.io=mirror.example.com/Upper", "quay.io=mirror/cache", "quay.io=https://mirror.example.com/q"} {
 		if _, err := parseMirrors(bad); err == nil {
 			t.Errorf("parseMirrors(%q) did not fail", bad)
 		}
