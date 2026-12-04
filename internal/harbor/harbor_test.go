@@ -316,7 +316,7 @@ func TestParseURL(t *testing.T) {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"harbor.example.com", "ftp://h.example.com", "https://h.example.com/path", "https://u:p@h.example.com", "https://h.example.com?x=1", "https://h.example.com:", "http://[fd00::1]:5000", "https://[::1]"} {
+	for _, bad := range []string{"harbor.example.com", "ftp://h.example.com", "https://h.example.com/path", "https://u:p@h.example.com", "https://h.example.com?x=1", "https://h.example.com:", "http://[fd00::1]:5000", "https://[::1]", "http://harbor"} {
 		if _, err := ParseURL(bad); err == nil {
 			t.Errorf("%s accepted", bad)
 		}

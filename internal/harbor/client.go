@@ -49,7 +49,7 @@ func NewClient(rawURL, user, pass string) (*Client, error) {
 // ParseURL checks HARBOR_URL: http or https, a host, and no path, query or
 // credentials. Its host starts every target, so it must be a valid target.
 func ParseURL(rawURL string) (*url.URL, error) {
-	const want = "HARBOR_URL must be http(s)://host[:port] with a host name or IPv4 address and without credentials, path or query, such as https://harbor.example.com"
+	const want = "HARBOR_URL must be http(s)://host[:port] with a host name that has a dot or a port, localhost or an IPv4 address, and without credentials, path or query, such as https://harbor.example.com"
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		// url.Parse's error quotes the whole input, credentials included.

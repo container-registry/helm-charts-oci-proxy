@@ -102,12 +102,14 @@ func ValidHost(s string) bool {
 }
 
 // ValidTarget reports whether s is host[:port][/path], where every path
-// segment is a valid repository path component. A bracketed IPv6 host is
+// segment is a valid repository path component. The host needs a dot or a
+// port or is localhost: a reference starting with a single-label host such as
+// mirror/cache/app is a Docker Hub repository. A bracketed IPv6 host is
 // refused: spliced at the start of a plain YAML scalar, "[" opens a flow
 // sequence and the values file no longer parses.
 func ValidTarget(s string) bool {
 	host, path, _ := strings.Cut(s, "/")
-	if strings.HasPrefix(host, "[") || !ValidHost(host) {
+	if strings.HasPrefix(host, "[") || !isHost(host) || !ValidHost(host) {
 		return false
 	}
 	if path == "" {
@@ -139,7 +141,7 @@ func ParseMirrors(s string) (*Mapping, error) {
 		case !ValidHost(key):
 			errs = append(errs, fmt.Errorf("IMAGE_MIRRORS key %q is not a bare registry host such as quay.io", key))
 		case !ValidTarget(target):
-			errs = append(errs, fmt.Errorf("IMAGE_MIRRORS target %q of %s is not host[:port][/path] with a host name or IPv4 address, such as harbor.example.com/quay-proxy", target, key))
+			errs = append(errs, fmt.Errorf("IMAGE_MIRRORS target %q of %s is not host[:port][/path] with a host name that has a dot or a port, localhost or an IPv4 address, such as harbor.example.com/quay-proxy", target, key))
 		default:
 			k := CanonicalHost(key)
 			if _, dup := m[k]; dup {

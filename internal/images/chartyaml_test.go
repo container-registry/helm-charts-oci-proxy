@@ -89,7 +89,7 @@ func TestRewriteChartYAMLWithoutAnnotation(t *testing.T) {
 }
 
 func TestParseMirrors(t *testing.T) {
-	s, err := ParseMirrors("docker.io=harbor.example.com/dockerhub-proxy, quay.io=harbor.example.com:8443/a/b,localhost:5000=m.example.com")
+	s, err := ParseMirrors("docker.io=harbor.example.com/dockerhub-proxy, quay.io=harbor.example.com:8443/a/b,localhost:5000=m.example.com,ghcr.io=mirror:5000/g,gcr.io=localhost/g,k8s.io=10.0.0.1/k")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +113,8 @@ func TestParseMirrors(t *testing.T) {
 		"quay.io=a.example.com,quay.io=b.example.com",
 		"docker.io=[fd00::1]:5000/dh",
 		"docker.io=[fd00::1]",
+		"quay.io=mirror/cache",
+		"quay.io=mirror",
 	} {
 		if _, err := ParseMirrors(bad); err == nil {
 			t.Errorf("%q accepted", bad)
