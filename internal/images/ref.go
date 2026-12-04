@@ -59,15 +59,15 @@ func validRepository(repo string) bool {
 }
 
 // helmTag returns the text Helm renders for a tag value, and false for a
-// value that renders no tag: null, a boolean or no scalar. Helm reads values
-// with sigs.k8s.io/yaml, a YAML 1.1 parser that turns every number into a
-// float64, and a template prints it with %v: 1.20 renders as 1.2, 1000000 as
-// 1e+06 and 012 as 10.
+// value that renders no tag with tag | default .Chart.AppVersion: null, false
+// or no scalar. Helm reads values with sigs.k8s.io/yaml, a YAML 1.1 parser
+// that turns every number into a float64 and yes into true, and a template
+// prints it with %v: 1.20 renders as 1.2, 1000000 as 1e+06 and 012 as 10.
 func helmTag(n *yaml.Node) (string, bool) {
 	if n == nil || n.Kind != yaml.ScalarNode {
 		return "", false
 	}
-	if n.Style != 0 && n.Style != yaml.TaggedStyle {
+	if n.Style != 0 && (n.Style != yaml.TaggedStyle || n.ShortTag() == "!!str") {
 		return n.Value, true
 	}
 	var v any
@@ -75,8 +75,13 @@ func helmTag(n *yaml.Node) (string, bool) {
 		return n.Value, true
 	}
 	switch v := v.(type) {
-	case nil, bool:
+	case nil:
 		return "", false
+	case bool:
+		if !v {
+			return "", false
+		}
+		return "true", true
 	case string:
 		return v, true
 	default:
