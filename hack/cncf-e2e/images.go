@@ -358,8 +358,11 @@ var knownRegistries = map[string]bool{
 }
 
 // doubledRegistry reports a reference whose host repeats in its path, whose
-// path holds a well-known registry host, or that has a registry host right
-// after a mirror target prefix.
+// path holds a well-known registry host or the host of a mirror target (a
+// template prepended a registry to a rewritten value, as in
+// registry.k8s.io/harbor.example.com/...), or that has a registry host right
+// after a mirror target prefix. A target host has a dot or a port or is
+// localhost, so it is no ordinary repository path component.
 func doubledRegistry(ref string, targets []string) bool {
 	host, rest := splitHost(ref)
 	if host == "" {

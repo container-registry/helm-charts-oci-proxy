@@ -75,8 +75,10 @@ target starts it or sits inside its path. A known registry inside the path of an
 - **Rewrite coverage** = mirrored images that were rewritten / all mirrored images. It needs `-mirrors`. A mirrored
   `doubled-registry` image counts as not rewritten. This is what a cluster with only the mirrored
   registries reachable experiences.
-- **Discovery coverage** = images listed in either annotation (rewritten, unmapped, unmapped-mirrored,
-  doubled-registry) / all rendered images, over charts with rewrite info or, with `-mirrors`, all rendered charts.
+- **Discovery coverage** = images classified `rewritten`, `unmapped`, `unmapped-mirrored`, `doubled-registry` or
+  `wrong-reference` / images of those classes plus `missed`, over charts with rewrite info or, with `-mirrors`, all
+  rendered charts. The classes come from the annotations and the mirror targets, so an image that starts with a
+  target counts as discovered even when no annotation lists it.
 
 Every mirrored image that was not rewritten gets a cause: `unmapped: <reason>`, `not discovered: helm test hook`
 (only in resources annotated `helm.sh/hook: test`), `not discovered`, `doubled-registry`, or

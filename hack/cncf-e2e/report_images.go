@@ -23,10 +23,10 @@ type ImageStats struct {
 	// RewriteCoverage is MirroredRewritten as a percentage of Mirrored, nil
 	// when the run does not know the mirrored registries (-mirrors).
 	RewriteCoverage *float64 `json:"rewrite_coverage_percent,omitempty"`
-	// DiscoveryCoverage is the percentage of rendered images the proxy's
-	// static discovery reported in either annotation (rewritten, unmapped,
-	// unmapped-mirrored or doubled-registry), over charts with rewrite info
-	// or, with -mirrors, all rendered charts.
+	// DiscoveryCoverage is the percentage of rendered images classified
+	// rewritten, unmapped, unmapped-mirrored, doubled-registry or
+	// wrong-reference among those and the missed ones, over charts with
+	// rewrite info or, with -mirrors, all rendered charts.
 	DiscoveryCoverage *float64 `json:"discovery_coverage_percent,omitempty"`
 	// MissCauses counts the images of mirrored registries that were not
 	// rewritten, by cause.
@@ -121,7 +121,8 @@ func (r *Report) imagesMarkdown(b *strings.Builder) {
 	}
 	fmt.Fprintf(b, "\n## Images\n\nRendered with `helm template` and default values from the chart pulled through the proxy. Mirror targets: %s.\n\n", targets)
 	b.WriteString("Rewrite coverage = rendered images of mirrored registries that were rewritten / all rendered images of mirrored registries " +
-		"(needs `-mirrors`). Discovery coverage = rendered images listed in either annotation / all rendered images.\n\n")
+		"(needs `-mirrors`). Discovery coverage = rendered images classified rewritten, unmapped, unmapped-mirrored, doubled-registry or " +
+		"wrong-reference / those plus the missed ones.\n\n")
 	b.WriteString("| Set | Charts | Rendered | Render failed | With rewrite info | Images | In pod specs |")
 	for _, c := range imageClassOrder {
 		fmt.Fprintf(b, " %s |", c)

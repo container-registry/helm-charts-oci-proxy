@@ -210,3 +210,11 @@ func TestCheckUpstream_OverlappingTargets(t *testing.T) {
 		t.Errorf("classes %v, want %v", got, want)
 	}
 }
+
+func TestParseTarget(t *testing.T) {
+	for v, ok := range map[string]bool{"mirror.example.com/q/": true, "localhost:5000": true, "mirror": false, "mirror/cache": false, "https://m.example.com": false, "": false} {
+		if _, err := parseTarget(v); (err == nil) != ok {
+			t.Errorf("parseTarget(%q) = %v, want ok=%v", v, err, ok)
+		}
+	}
+}

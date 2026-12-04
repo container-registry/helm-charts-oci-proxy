@@ -41,11 +41,9 @@ func main() {
 	var targets []string
 	flag.Var(&sets, "set", "input set: cncf, popular, graduated; repeatable or comma separated (default cncf)")
 	flag.Func("mirror-target", "image mirror host or host/path prefix that counts as rewritten; repeatable", func(v string) error {
-		if v = strings.TrimSuffix(strings.TrimSpace(v), "/"); v == "" || strings.Contains(v, "://") {
-			return fmt.Errorf("want host[:port][/path], got %q", v)
-		}
-		targets = append(targets, v)
-		return nil
+		t, err := parseTarget(v)
+		targets = append(targets, t)
+		return err
 	})
 	mirrorList := flag.String("mirrors", "", "the proxy's IMAGE_MIRRORS, <registry host>=<target>,...: its targets count as rewritten, and an image of such a registry that is not rewritten is a miss")
 	top := flag.Int("top", 100, "packages in the popular set")

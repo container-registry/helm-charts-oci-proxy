@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
@@ -32,6 +33,15 @@ func parseMirrors(s string) (*mirrors, error) {
 		m.pairs = append(m.pairs, [2]string{host, target})
 	}
 	return m, nil
+}
+
+// parseTarget reads a -mirror-target value with the proxy's target rule.
+func parseTarget(v string) (string, error) {
+	v = strings.TrimSuffix(strings.TrimSpace(v), "/")
+	if !images.ValidTarget(v) {
+		return "", fmt.Errorf("want host[:port][/path] whose host has a dot or a port or is localhost, got %q", v)
+	}
+	return v, nil
 }
 
 // mirrored reports whether the registry of a rendered reference is mapped.
