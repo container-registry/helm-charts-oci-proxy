@@ -182,3 +182,31 @@ func TestCheckUpstream_WrongReference(t *testing.T) {
 		t.Errorf("cause %q", c)
 	}
 }
+
+// Overlapping targets make a rewritten reference ambiguous: it is wrong only
+// when no mapping that could have produced it gives an upstream image.
+func TestCheckUpstream_OverlappingTargets(t *testing.T) {
+	m, err := parseMirrors("docker.io=mirror.example.com/proxy,quay.io=mirror.example.com/proxy/quay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := []byte("kind: Pod\nspec:\n  containers:\n  - image: mirror.example.com/proxy/quay/jetstack/controller:v1\n" +
+		"  - image: mirror.example.com/proxy/bitnami/valkey:8\n  - image: mirror.example.com/proxy/quay/other/gone:1\n")
+	upstream := []byte("kind: Pod\nspec:\n  containers:\n  - image: quay.io/jetstack/controller:v1\n  - image: bitnami/valkey:8\n")
+	ci := chartImages(rendered, map[string]string{annotationRewritten: `[]`}, m)
+	if err := ci.checkUpstream(upstream, m); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, im := range ci.Images {
+		got[im.Ref] = im.Class
+	}
+	want := map[string]string{
+		"mirror.example.com/proxy/quay/jetstack/controller:v1": imgRewritten,
+		"mirror.example.com/proxy/bitnami/valkey:8":            imgRewritten,
+		"mirror.example.com/proxy/quay/other/gone:1":           imgWrongReference,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("classes %v, want %v", got, want)
+	}
+}

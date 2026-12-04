@@ -60,12 +60,12 @@ annotation's `to` values are the targets.
 
 | Image class | Meaning |
 |---|---|
-| `rewritten` | starts with a mirror target |
+| `rewritten` | starts with a mirror target and is not `doubled-registry` or `wrong-reference` |
 | `unmapped` | listed in the unmapped annotation (full reference, repository, or a registry-only entry it starts with), registry not mirrored; an `implicit-registry-disabled` entry also matches the rendered path after its registry, which the templates take from another key |
 | `unmapped-mirrored` | listed in the unmapped annotation although `-mirrors` maps its registry: a miss, the reason says why |
 | `missed` | not in either annotation: a gap in static discovery. With `-mirrors`, also every image of a chart without annotations |
 | `doubled-registry` | a registry host repeats inside the path, e.g. `harbor.example.com/quay-proxy/quay.io/...` or `registry.k8s.io/harbor.example.com/...` |
-| `wrong-reference` | starts with a `-mirrors` target, but with the target replaced by its registry it is no image the upstream chart renders: the rewrite changed more than the registry. Checked for charts with rewritten images, by rendering the upstream tarball too |
+| `wrong-reference` | starts with a `-mirrors` target, but with the target replaced by its registry it is no image the upstream chart renders: the rewrite changed more than the registry. When targets overlap, every target that starts it is tried. Checked for charts with rewritten images, by rendering the upstream tarball too; such an image is reclassified from `rewritten` and not counted as rewritten |
 | `no-rewrite-info` | the manifest has neither annotation and the run has no `-mirrors`, e.g. a proxy without image rewriting (baseline run) |
 
 An image is mirrored when `-mirrors` maps its registry (implicit references count as `docker.io`) or when a mirror

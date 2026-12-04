@@ -314,7 +314,7 @@ func (ci *ChartImages) checkUpstream(upstream []byte, m *mirrors) error {
 		if im.Class != imgRewritten {
 			continue
 		}
-		if orig, ok := m.original(im.Ref); ok && !refs[orig] {
+		if origs := m.originals(im.Ref); len(origs) > 0 && !slices.ContainsFunc(origs, func(o string) bool { return refs[o] }) {
 			im.Class = imgWrongReference
 		}
 	}
