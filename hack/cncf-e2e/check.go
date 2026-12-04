@@ -453,6 +453,15 @@ func (k *checker) helmChecks(r *Result, up *upstream, annotations map[string]str
 			}
 		} else {
 			r.Images = chartImages(out, annotations, k.mirrors)
+			if rewritten && len(k.mirrors.pairs) > 0 {
+				upOut, err := k.helmTemplate(up.file)
+				if err == nil {
+					err = r.Images.checkUpstream(upOut, k.mirrors)
+				}
+				if err != nil {
+					r.Images.UpstreamError = err.Error()
+				}
+			}
 		}
 	}
 

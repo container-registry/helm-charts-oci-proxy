@@ -129,3 +129,36 @@ func TestImageStats_RewriteCoverage(t *testing.T) {
 		t.Errorf("miss causes %v, want %v", all.MissCauses, want)
 	}
 }
+
+// Old implicit rewriting turned istiod's image: pilot into a full reference
+// that the template used as is: the rendered image lost its istio/ namespace
+// and its tag, yet started with the target.
+func TestCheckUpstream_WrongReference(t *testing.T) {
+	m, err := parseMirrors("docker.io=mirror.example.com/dockerhub,quay.io=mirror.example.com/quay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := []byte("kind: Pod\nspec:\n  containers:\n  - image: mirror.example.com/dockerhub/library/pilot\n" +
+		"  - image: mirror.example.com/quay/jetstack/controller:v1\n  - image: mirror.example.com/dockerhub/library/nginx:1\n")
+	upstream := []byte("kind: Pod\nspec:\n  containers:\n  - image: docker.io/istio/pilot:1.31.0\n" +
+		"  - image: quay.io/jetstack/controller:v1\n  - image: nginx:1\n")
+	ci := chartImages(rendered, map[string]string{annotationRewritten: `[]`}, m)
+	if err := ci.checkUpstream(upstream, m); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, im := range ci.Images {
+		got[im.Ref] = im.Class
+	}
+	want := map[string]string{
+		"mirror.example.com/dockerhub/library/pilot":     imgWrongReference,
+		"mirror.example.com/quay/jetstack/controller:v1": imgRewritten,
+		"mirror.example.com/dockerhub/library/nginx:1":   imgRewritten,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("classes %v, want %v", got, want)
+	}
+	if c := (RenderedImage{Class: imgWrongReference, Mirrored: true}).missCause(); c != "rewritten to a different reference" {
+		t.Errorf("cause %q", c)
+	}
+}

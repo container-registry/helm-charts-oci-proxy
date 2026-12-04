@@ -29,10 +29,13 @@ const (
 	imgUnmappedMirrored = "unmapped-mirrored"
 	imgMissed           = "missed"
 	imgDoubled          = "doubled-registry"
-	imgNoInfo           = "no-rewrite-info"
+	// imgWrongReference starts with a mirror target, but without it the
+	// reference is none the upstream chart renders.
+	imgWrongReference = "wrong-reference"
+	imgNoInfo         = "no-rewrite-info"
 )
 
-var imageClassOrder = []string{imgRewritten, imgUnmapped, imgUnmappedMirrored, imgMissed, imgDoubled, imgNoInfo}
+var imageClassOrder = []string{imgRewritten, imgUnmapped, imgUnmappedMirrored, imgMissed, imgDoubled, imgWrongReference, imgNoInfo}
 
 // RenderedImage is one distinct image reference in a chart's `helm template`
 // output with default values.
@@ -59,6 +62,8 @@ func (im RenderedImage) missCause() string {
 	switch {
 	case im.Class == imgDoubled:
 		return imgDoubled
+	case im.Class == imgWrongReference:
+		return "rewritten to a different reference"
 	case !im.Mirrored || im.Class == imgRewritten || im.Class == imgNoInfo:
 		return ""
 	case im.Class == imgUnmappedMirrored:
@@ -74,7 +79,10 @@ type ChartImages struct {
 	RewriteInfo bool   `json:"rewrite_info"`
 	// ExpectRewrite is true when the run knows the mirrored registries, so a
 	// chart without rewrite annotations missed its images.
-	ExpectRewrite bool            `json:"expect_rewrite,omitempty"`
+	ExpectRewrite bool `json:"expect_rewrite,omitempty"`
+	// UpstreamError is set when the upstream chart, rendered to verify the
+	// rewritten references, failed; they are then not verified.
+	UpstreamError string          `json:"upstream_render_error,omitempty"`
 	Rewritten     []RewriteEntry  `json:"annotation_rewritten,omitempty"`
 	Unmapped      []UnmappedEntry `json:"annotation_unmapped,omitempty"`
 	// AnnotationError is set when an annotation is present but does not decode.
@@ -285,6 +293,30 @@ func (ci *ChartImages) classify(im *RenderedImage, targets []string, m *mirrors)
 	default:
 		im.Class = imgMissed
 	}
+}
+
+// checkUpstream reclassifies rewritten images that, with the mirror target
+// replaced by its registry, are not rendered by the upstream chart: the
+// rewrite changed more than the registry.
+func (ci *ChartImages) checkUpstream(upstream []byte, m *mirrors) error {
+	up, err := extractImages(upstream)
+	if err != nil {
+		return err
+	}
+	refs := map[string]bool{}
+	for _, im := range up {
+		refs[normalizeRef(im.Ref)] = true
+	}
+	for i := range ci.Images {
+		im := &ci.Images[i]
+		if im.Class != imgRewritten {
+			continue
+		}
+		if orig, ok := m.original(im.Ref); ok && !refs[orig] {
+			im.Class = imgWrongReference
+		}
+	}
+	return nil
 }
 
 // classifyImage returns doubled-registry or rewritten for an image that

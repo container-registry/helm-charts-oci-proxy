@@ -9,6 +9,8 @@ import (
 // proxy's IMAGE_MIRRORS), and the targets that count as rewritten.
 type mirrors struct {
 	targets []string
+	// pairs are the source host and target of each -mirrors entry.
+	pairs [][2]string
 	// sources are canonical registry hosts; empty when the run does not know
 	// them, which leaves rewrite coverage undefined.
 	sources map[string]bool
@@ -39,6 +41,7 @@ func parseMirrors(s string) (*mirrors, error) {
 		}
 		m.sources[host] = true
 		m.targets = append(m.targets, target)
+		m.pairs = append(m.pairs, [2]string{host, target})
 	}
 	return m, nil
 }
@@ -50,4 +53,15 @@ func (m *mirrors) mirrored(ref string) bool {
 	}
 	host, _, _ := strings.Cut(normalizeRef(ref), "/")
 	return m.sources[canonicalHost(host)]
+}
+
+// original returns the upstream reference a rewritten one stands for,
+// normalized, and false when it starts with no -mirrors target.
+func (m *mirrors) original(ref string) (string, bool) {
+	for _, p := range m.pairs {
+		if hasPathPrefix(ref, p[1]) {
+			return normalizeRef(p[0] + strings.TrimPrefix(ref, p[1])), true
+		}
+	}
+	return "", false
 }

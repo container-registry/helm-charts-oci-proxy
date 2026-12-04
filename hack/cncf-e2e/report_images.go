@@ -82,7 +82,7 @@ func imageStats(results []Result) map[string]*ImageStats {
 				}
 				if ci.RewriteInfo || ci.ExpectRewrite {
 					switch im.Class {
-					case imgRewritten, imgUnmapped, imgUnmappedMirrored, imgDoubled:
+					case imgRewritten, imgUnmapped, imgUnmappedMirrored, imgDoubled, imgWrongReference:
 						s.discFound++
 					case imgMissed:
 						s.discMissed++
@@ -174,7 +174,7 @@ func (r *Report) imagesMarkdown(b *strings.Builder) {
 		}
 	}
 	if len(flagged) > 0 {
-		b.WriteString("\n### Missed, unmapped-mirrored and doubled-registry images\n\n| Class | Cause | Chart | Image | Kinds |\n|---|---|---|---|---|\n")
+		b.WriteString("\n### Missed, unmapped-mirrored, doubled-registry and wrong-reference images\n\n| Class | Cause | Chart | Image | Kinds |\n|---|---|---|---|---|\n")
 		b.WriteString(strings.Join(flagged, "\n") + "\n")
 	}
 
@@ -203,8 +203,10 @@ func (r *Report) imagesMarkdown(b *strings.Builder) {
 			fmt.Fprintf(b, " %d |", counts[c])
 		}
 		note := res.Images.RenderError
-		if res.Images.AnnotationError != "" {
-			note = strings.TrimPrefix(note+"; "+res.Images.AnnotationError, "; ")
+		for _, e := range []string{res.Images.AnnotationError, res.Images.UpstreamError} {
+			if e != "" {
+				note = strings.TrimPrefix(note+"; "+e, "; ")
+			}
 		}
 		fmt.Fprintf(b, " %s |\n", cell(note))
 	}

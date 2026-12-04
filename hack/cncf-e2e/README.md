@@ -65,6 +65,7 @@ annotation's `to` values are the targets.
 | `unmapped-mirrored` | listed in the unmapped annotation although `-mirrors` maps its registry: a miss, the reason says why |
 | `missed` | not in either annotation: a gap in static discovery. With `-mirrors`, also every image of a chart without annotations |
 | `doubled-registry` | a registry host repeats inside the path, e.g. `harbor.example.com/quay-proxy/quay.io/...` or `registry.k8s.io/harbor.example.com/...` |
+| `wrong-reference` | starts with a `-mirrors` target, but with the target replaced by its registry it is no image the upstream chart renders: the rewrite changed more than the registry. Checked for charts with rewritten images, by rendering the upstream tarball too |
 | `no-rewrite-info` | the manifest has neither annotation and the run has no `-mirrors`, e.g. a proxy without image rewriting (baseline run) |
 
 An image is mirrored when `-mirrors` maps its registry (implicit references count as `docker.io`) or when it was
@@ -77,7 +78,8 @@ rewritten. Two numbers come out of this:
   doubled-registry) / all rendered images, over charts with rewrite info or, with `-mirrors`, all rendered charts.
 
 Every mirrored image that was not rewritten gets a cause: `unmapped: <reason>`, `not discovered: helm test hook`
-(only in resources annotated `helm.sh/hook: test`), `not discovered`, or `doubled-registry`. `summary.md` counts them.
+(only in resources annotated `helm.sh/hook: test`), `not discovered`, `doubled-registry`, or
+`rewritten to a different reference`. `summary.md` counts them.
 
 A failed proxy check is repeated after `-retry-delay` (default 35s, longer than the proxy's default 30s
 `INDEX_ERROR_CACHE_TTL`; raise it for a proxy configured with a longer TTL), then the upstream is checked again; only a
