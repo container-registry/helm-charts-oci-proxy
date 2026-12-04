@@ -198,10 +198,11 @@ reason). Clients ignore unknown annotations; tests and the bulk check read them.
 Read with the existing `envReader` (cmd/serve.go:203-252): empty means unset, every invalid value
 is reported at start. Validation: `REWRITE_IMAGES=true` requires at least one mapping source;
 `IMAGE_MIRRORS` keys are bare hosts, targets parse as `host[:port][/path]` without a bracketed
-IPv6 host, which would open a YAML flow sequence where it is spliced, and with a host that has a
-dot or a port or is `localhost`, without which the rewritten reference names a Docker Hub repository (reuse the
-`validateRewrite` checks, cmd/serve.go:256-271); auto-provision requires `HARBOR_URL`,
-credentials and `AUTO_PROVISION_HOSTS`.
+IPv6 host, which would open a YAML flow sequence where it is spliced (reuse the `validateRewrite`
+checks, cmd/serve.go:256-271); auto-provision requires `HARBOR_URL`, credentials and
+`AUTO_PROVISION_HOSTS`. A key host and a target host must have a dot or a port, or be `localhost`:
+a reference that starts with a single-label host names a Docker Hub repository, so such a target
+pulls from Docker Hub and such a key never matches.
 
 No `_FILE` variants: nothing in the codebase supports them. The chart renders every
 `app.env_vars` entry as a literal `value:` (chart/templates/deployment.yaml:76-79), so the chart

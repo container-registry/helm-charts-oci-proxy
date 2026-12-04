@@ -210,8 +210,10 @@ echo $?   # non-zero; the log names REWRITE_IMAGES
 
 The same holds for an `IMAGE_MIRRORS` key that is not a bare host (`https://quay.io=...`, `quay.io/jetstack=...`)
 or a target that is not `host[:port][/path]` with a host name or IPv4 address (a bracketed IPv6 host is refused).
-The target host needs a dot or a port, or is `localhost`: a single-label host such as `mirror/cache` starts a Docker Hub
-repository, not a registry. `HARBOR_URL` with a bracketed IPv6 or a single-label host is refused for the same reasons.
+A key host and a target host must have a dot or a port, or be `localhost`: a reference that starts with a single-label
+host such as `mirror/cache/app` is a Docker Hub repository, so such a target pulls from Docker Hub and such a key never
+matches. `HARBOR_URL` follows the target rule: a bracketed IPv6 host is refused, and so is a single-label host without
+a port other than `localhost`, such as `http://harbor`.
 Every invalid value is reported, not only the first.
 
 ## 3. Harbor proxy cache integration
