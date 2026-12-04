@@ -533,3 +533,25 @@ func TestImages_RewriteOverChartSizeLimitServesImagesUnchanged(t *testing.T) {
 		t.Errorf("image_rewrite_failures grew by %d, want 1", got)
 	}
 }
+
+// A broken upstream stream is not retried without image rewriting.
+func TestImages_TruncatedUpstreamIsNotRetriedWithoutImages(t *testing.T) {
+	tgz := tarballOf(t, [][2]string{
+		{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
+		{"demo/values.yaml", "image: quay.io/a/b:1\n"},
+		{"demo/templates/big.yaml", strings.Repeat("# filler line that does not compress away\n", 4000)},
+	})
+	f, _, _ := newImageFixture(t, tgz[:len(tgz)/2])
+	before := imageRewriteFailures.Value()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v2/"+f.repo+"/manifests/1.0.0", nil)
+	if err := f.m.Handle(rec, req); err == nil {
+		t.Fatal("served a truncated chart")
+	}
+	if got := imageRewriteFailures.Value() - before; got != 0 {
+		t.Errorf("image_rewrite_failures grew by %d, want 0", got)
+	}
+	if n := f.downloads.Load(); n != 1 {
+		t.Errorf("%d downloads, want 1", n)
+	}
+}

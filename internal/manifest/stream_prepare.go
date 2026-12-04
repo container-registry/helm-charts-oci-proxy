@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"path/filepath"
 
+	stderrors "errors"
+
 	"github.com/container-registry/helm-charts-oci-proxy/internal/errors"
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
 	"github.com/opencontainers/go-digest"
@@ -103,7 +105,7 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 			ie, ok := rw.imagesFailed()
 			// Longer image references can push a chart over Helm's total size
 			// limit, so an invalid rewritten chart gets one try without them.
-			if !ok && invalid && plan.images != nil && rw.res.modified() {
+			if !ok && stderrors.Is(err, errChartTooLarge) && plan.images != nil && rw.res.modified() {
 				ie, ok = imageError{error: err}, true
 			}
 			if ok {
