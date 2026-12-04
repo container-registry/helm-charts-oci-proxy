@@ -99,7 +99,7 @@ These look similar and are deliberately **not** rewritten:
 | external-dns `registry: txt` | the DNS ownership registry type |
 | traefik `hub:` map | Traefik Hub settings, not a registry |
 | `imageRegistry`, `defaultRegistry` or `registry` anywhere else, such as `component.imageRegistry` or a top-level `image.registry` without a repository | registry-only keys are matched by exact path, never by name suffix |
-| A registry-only key holding Docker Hub without a namespace, such as `defaultRegistry: docker.io` | an official image needs `library/` inside a repository the key does not show; reported with reason `docker-hub-registry-only` |
+| A registry-only key holding Docker Hub without a namespace, such as `defaultRegistry: docker.io` | an official image needs `library/` inside a repository the key does not show; reported with reason `docker-hub-registry-only` when `docker.io` is mapped, `no-mapping` otherwise |
 | Images written in `templates/`, container arguments, ConfigMap or CRD fields | discovery reads `values.yaml` only |
 
 ### Rules that hold for every chart
@@ -329,7 +329,7 @@ Reasons in `unmapped`:
 | `implicit-registry-disabled` | the reference has no registry and `REWRITE_IMPLICIT_REGISTRY=false`, or it has a sibling `registry` key (chapter 7) |
 | `nested-archive` | `from` is a `charts/*.tgz` archive inside the chart; it is passed through unchanged |
 | `images-annotation` | the chart's `images` annotation could not be rewritten to match its rewritten `values.yaml` (chapter 5), so none of the chart's images was rewritten |
-| `docker-hub-registry-only` | `from` is the value of a registry-only key that names Docker Hub without a namespace; see [Supported layouts](#supported-layouts) |
+| `docker-hub-registry-only` | `from` is the value of a registry-only key that names Docker Hub without a namespace, and `docker.io` is mapped; see [Supported layouts](#supported-layouts) |
 
 A registry-only key without a mapping is listed with its value, for example
 `{"from": "cr.l5d.io/linkerd", "reason": "no-mapping"}`; auto-provisioning (chapter 9) sees its host. Images whose

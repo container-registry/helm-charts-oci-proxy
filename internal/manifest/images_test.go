@@ -478,8 +478,9 @@ func TestImages_PanicOutsideImageCodeIsNotAnImageFailure(t *testing.T) {
 	}
 }
 
-// A registry-only key is rewritten together with the images annotation,
-// reported as a partial entry and not handed to pre-warming.
+// A registry-only key is rewritten together with the images annotation and
+// reported as a partial entry; pre-warming gets it flagged Partial and skips
+// it.
 func TestImages_RegistryOnlyKeyIsReportedNotPrewarmed(t *testing.T) {
 	tgz := tarballOf(t, [][2]string{
 		{"cm/Chart.yaml", "apiVersion: v2\nname: cm\nversion: 1.0.0\nappVersion: v1.21.3\nannotations:\n" +

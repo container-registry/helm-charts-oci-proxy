@@ -198,7 +198,8 @@ reason). Clients ignore unknown annotations; tests and the bulk check read them.
 Read with the existing `envReader` (cmd/serve.go:203-252): empty means unset, every invalid value
 is reported at start. Validation: `REWRITE_IMAGES=true` requires at least one mapping source;
 `IMAGE_MIRRORS` keys are bare hosts, targets parse as `host[:port][/path]` without a bracketed
-IPv6 host, which would open a YAML flow sequence where it is spliced (reuse the
+IPv6 host, which would open a YAML flow sequence where it is spliced, and with a host that has a
+dot or a port or is `localhost`, without which the rewritten reference names a Docker Hub repository (reuse the
 `validateRewrite` checks, cmd/serve.go:256-271); auto-provision requires `HARBOR_URL`,
 credentials and `AUTO_PROVISION_HOSTS`.
 
@@ -293,7 +294,7 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
 5. Manifest annotations are omitted when empty. `rewritten` holds one entry per distinct
    `{from, to}` reference (values and annotation deduplicated). `unmapped` holds `{from, reason}`
    with reason one of `no-mapping`, `nested-archive`, `block-scalar`, `escaped`, `template`,
-   `implicit-registry-disabled`.
+   `implicit-registry-disabled`, `images-annotation`, `docker-hub-registry-only`.
 6. Counters count image references: `images_rewritten`, `images_unmapped`,
    `image_rewrite_failures`, `prewarm_requests`, `prewarm_failures`, `prewarm_dropped`.
 7. Auto-provision names the Harbor endpoint `auto-<host>` and the project `proxy-<host>` (host
@@ -435,8 +436,8 @@ Where the implementation differs from the text above, and why:
   `MANIFEST_CACHE_TTL`, and a "v"-toggled alias kept an expired record alive, so a mapping change did not reach a
   version after `IMAGE_MAPPING_TTL` plus `MANIFEST_CACHE_TTL`. Version references are now prepared again once
   expired; a manifest digest still resolves until cleanup. `Config.CacheTTL` zero means 60 s.
-- **Config.** `HARBOR_URL` must be `http(s)://host[:port]`, its host a name or IPv4 address (it starts every
-  Harbor target), and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
+- **Config.** `HARBOR_URL` must be `http(s)://host[:port]`, its host a name with a dot or a port, `localhost` or an
+  IPv4 address (it starts every Harbor target), and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
   without credentials `GET /registries` always fails. `PREWARM_CONCURRENCY` is capped at 256.
 - **Pre-warm.** A reference with both a tag and a digest is warmed as `PREWARM_REFERENCE` says (Decision 10,
   default by digest); one without tag or digest is warmed as `:latest`, what the runtime pulls. Recently warmed references (10 min) are not queued
