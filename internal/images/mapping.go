@@ -148,8 +148,10 @@ func ParseMirrors(s string) (*Mapping, error) {
 		case !ok:
 			errs = append(errs, fmt.Errorf("IMAGE_MIRRORS entry %q is not <registry host>=<target>", entry))
 			continue
-		case !ValidHost(key):
-			errs = append(errs, fmt.Errorf("IMAGE_MIRRORS key %q is not a bare registry host such as quay.io", key))
+		case !isHost(key) || !ValidHost(key):
+			// A reference whose first segment is a single-label host is a
+			// Docker Hub repository, so such a key would never match.
+			errs = append(errs, fmt.Errorf("IMAGE_MIRRORS key %q is not a bare registry host with a dot or a port, or localhost, such as quay.io", key))
 		case !ValidTarget(target):
 			errs = append(errs, fmt.Errorf("IMAGE_MIRRORS target %q of %s is not host[:port][/path] with a host name that has a dot or a port, localhost or an IPv4 address, such as harbor.example.com/quay-proxy", target, key))
 		default:
