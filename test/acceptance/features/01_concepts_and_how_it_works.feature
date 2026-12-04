@@ -103,3 +103,47 @@ Feature: 1. Concepts and how it works
     Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=quay.io=harbor.example.com/quay-proxy
     When I fetch the manifest of "charts.jetstack.io/cert-manager" version "1.17.1"
     Then the chart layer differs from the upstream archive
+
+  Scenario: Supported layouts: registry-only keys are rewritten by exact path, look-alike keys are not
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=quay.io=harbor.example.com/quay-proxy,registry.k8s.io=harbor.example.com/k8s-proxy,docker.io=harbor.example.com/dockerhub-proxy
+    When I render "charts.example.com/fixtures/registry-keys" version "0.1.0" through the proxy
+    Then the rendered images are:
+      """
+      image: "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.21.3"
+      image: "harbor.example.com/k8s-proxy/ingress-nginx/controller:v1.15.1"
+      """
+    When I pull "charts.example.com/fixtures/registry-keys" version "0.1.0" through the proxy
+    Then the pulled chart's "values.yaml" contains the line "imageRegistry: harbor.example.com/quay-proxy"
+    And the pulled chart's "values.yaml" contains the line "registry: harbor.example.com/k8s-proxy"
+    And the pulled chart's "values.yaml" contains the line "defaultRegistry: docker.io"
+    And the pulled chart's "values.yaml" contains the line "registry: txt"
+    And the annotation "rewritten" is exactly:
+      """
+      [{"from": "quay.io", "to": "harbor.example.com/quay-proxy"},
+       {"from": "registry.k8s.io", "to": "harbor.example.com/k8s-proxy"}]
+      """
+    And the annotation "unmapped" contains an entry from "cert-manager-controller:v1.21.3" with reason "implicit-registry-disabled"
+    And the annotation "unmapped" contains an entry from "ingress-nginx/controller:v1.15.1" with reason "implicit-registry-disabled"
+
+  Scenario: Supported layouts: hub, defaultRegistry, templated tag, name, keys ending in Image and refs under images
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=docker.io=harbor.example.com/dockerhub-proxy,ghcr.io=harbor.example.com/ghcr-proxy,cr.l5d.io=harbor.example.com/l5d-proxy
+    When I render "charts.example.com/fixtures/image-maps" version "0.1.0" through the proxy
+    Then the rendered images are:
+      """
+      image: "harbor.example.com/dockerhub-proxy/istio/ztunnel:1.31.0"
+      image: "harbor.example.com/ghcr-proxy/kyverno/readiness-checker:v0.1.0"
+      image: "harbor.example.com/dockerhub-proxy/grafana/grafana:12.0.0-distroless"
+      image: "harbor.example.com/l5d-proxy/linkerd/proxy:12.0.0"
+      image: "harbor.example.com/l5d-proxy/linkerd/controller:12.0.0"
+      image: "harbor.example.com/ghcr-proxy/kedacore/http-add-on-operator:12.0.0"
+      image: "chubaofs/cfs-server:3.2.0"
+      image: "prom/prometheus:v2.55.1"
+      """
+    And the annotation "rewritten" contains:
+      """
+      [{"from": "docker.io/grafana/grafana", "to": "harbor.example.com/dockerhub-proxy/grafana/grafana"}]
+      """
+    And the annotation "unmapped" contains an entry from "chubaofs/cfs-server:3.2.0" with reason "implicit-registry-disabled"
+    And the annotation "unmapped" contains an entry from "prom/prometheus:v2.55.1" with reason "implicit-registry-disabled"
+    When I pull "charts.example.com/fixtures/image-maps" version "0.1.0" through the proxy
+    Then the pulled chart's "Chart.yaml" contains the line "image: harbor.example.com/dockerhub-proxy/istio/ztunnel:1.31.0"

@@ -43,8 +43,11 @@ instead of `ACCEPTANCE_TAGS`. `ACCEPTANCE_KEEP=1` keeps the scratch directories.
   `Chart.yaml` first) and served with generated `index.yaml` files: a cert-manager-like chart (registry
   inside `repository`, commented `registry`, tag from `appVersion`), a Bitnami valkey-like chart with the
   `images` annotation and the real `common.errors.insecureImages` logic, `helm create demo` generated
-  with Helm's own `chartutil.Create`, and edge-case charts (`edge`, `umbrella` with a subchart directory
-  and a nested `.tgz`, `broken`, `cloud`, `multi`, `dupes`, `annotated`).
+  with Helm's own `chartutil.Create`, edge-case charts (`edge`, `umbrella` with a subchart directory
+  and a nested `.tgz`, `broken`, `cloud`, `multi`, `dupes`, `annotated`), and two charts for the supported
+  layouts of chapter 1 whose templates compose images the way the real charts do: `registry-keys`
+  (cert-manager 1.21, ingress-nginx 4.15, kyverno and external-dns look-alikes) and `image-maps` (istio,
+  kyverno, grafana, linkerd, keda-add-ons-http, cubefs, linkerd-viz).
 - **Fake Harbor.** Paged `projects` and `registries` (page size capped at 100, `Link`/`X-Total-Count`),
   basic auth with an admin and a robot, `POST` with 409 on conflicts, delete, repositories and artifacts
   derived from what was pulled, a token service and a token-protected `/v2/` registry
@@ -55,8 +58,8 @@ instead of `ACCEPTANCE_TAGS`. `ACCEPTANCE_KEEP=1` keeps the scratch directories.
 
 ## Status
 
-Run on 2026-11-30 against `feat/image-proxy` after the architecture review rework: 100 hermetic scenarios, 100
-pass (630 steps). The two `@network`
+Run on 2026-12-04 against `feat/image-proxy` with the supported layouts: 109 hermetic scenarios, 109 pass
+(703 steps). The two `@network`
 scenarios pass against the real cert-manager 1.17.1 from `charts.jetstack.io`. The `@harbor` ones were not run.
 
 Changes to the specs while implementing, each because the spec contradicted the guide or the design:

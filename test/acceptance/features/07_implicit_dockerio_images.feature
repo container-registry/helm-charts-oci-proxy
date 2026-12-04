@@ -34,3 +34,21 @@ Feature: 7. Implicit docker.io images
     And the pulled chart's "values.yaml" contains the line "registry: """
     And the annotation "rewritten" has no entry from "bitnami/redis:7"
     And the annotation "unmapped" contains an entry from "bitnami/redis:7" with reason "implicit-registry-disabled"
+
+  Scenario: A chart-wide registry key keeps references without a registry unchanged
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=quay.io=harbor.example.com/quay-proxy,registry.k8s.io=harbor.example.com/k8s-proxy,docker.io=harbor.example.com/dockerhub-proxy REWRITE_IMPLICIT_REGISTRY=true
+    When I render "charts.example.com/fixtures/registry-keys" version "0.1.0" through the proxy
+    Then the rendered images are:
+      """
+      image: "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.21.3"
+      image: "harbor.example.com/k8s-proxy/ingress-nginx/controller:v1.15.1"
+      """
+    And no rendered image contains "harbor.example.com" twice
+    And the annotation "unmapped" contains an entry from "ingress-nginx/controller:v1.15.1" with reason "implicit-registry-disabled"
+
+  Scenario: A registry without host is a Docker Hub namespace, references under image maps get docker.io
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=docker.io=harbor.example.com/dockerhub-proxy,ghcr.io=harbor.example.com/ghcr-proxy,cr.l5d.io=harbor.example.com/l5d-proxy REWRITE_IMPLICIT_REGISTRY=true
+    When I render "charts.example.com/fixtures/image-maps" version "0.1.0" through the proxy
+    Then the rendered images include "harbor.example.com/dockerhub-proxy/chubaofs/cfs-server:3.2.0"
+    And the rendered images include "harbor.example.com/dockerhub-proxy/prom/prometheus:v2.55.1"
+    And no rendered image contains "harbor.example.com" twice
