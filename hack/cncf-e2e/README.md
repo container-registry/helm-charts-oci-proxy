@@ -68,11 +68,12 @@ annotation's `to` values are the targets.
 | `wrong-reference` | starts with a `-mirrors` target, but with the target replaced by its registry it is no image the upstream chart renders: the rewrite changed more than the registry. Checked for charts with rewritten images, by rendering the upstream tarball too |
 | `no-rewrite-info` | the manifest has neither annotation and the run has no `-mirrors`, e.g. a proxy without image rewriting (baseline run) |
 
-An image is mirrored when `-mirrors` maps its registry (implicit references count as `docker.io`) or when it was
-rewritten. Two numbers come out of this:
+An image is mirrored when `-mirrors` maps its registry (implicit references count as `docker.io`) or when a mirror
+target starts it or sits inside its path. A known registry inside the path of an unmapped registry, such as
+`ghcr.io/org/docker.io/tool`, is `doubled-registry` but not mirrored. Two numbers come out of this:
 
-- **Rewrite coverage** = mirrored images that were rewritten / all mirrored images. It needs `-mirrors`. A
-  `doubled-registry` image counts as mirrored and not rewritten. This is what a cluster with only the mirrored
+- **Rewrite coverage** = mirrored images that were rewritten / all mirrored images. It needs `-mirrors`. A mirrored
+  `doubled-registry` image counts as not rewritten. This is what a cluster with only the mirrored
   registries reachable experiences.
 - **Discovery coverage** = images listed in either annotation (rewritten, unmapped, unmapped-mirrored,
   doubled-registry) / all rendered images, over charts with rewrite info or, with `-mirrors`, all rendered charts.

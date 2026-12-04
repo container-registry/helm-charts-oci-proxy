@@ -49,6 +49,7 @@ spec:
       - image: gcr.io/x/y:1
       - image: cr.l5d.io/linkerd/proxy:edge
       - image: quay.io/x/missed:1
+      - image: ghcr.io/org/docker.io/tool:1
 ---
 kind: Pod
 metadata:
@@ -76,12 +77,27 @@ spec:
 		"cr.l5d.io/linkerd/proxy:edge": {Class: imgUnmapped, Reason: "no-mapping"},
 		"quay.io/x/missed:1":           {Class: imgMissed, Mirrored: true},
 		"busybox":                      {Class: imgMissed, Mirrored: true, TestHook: true},
+		// A known registry in the path of an unmapped registry: doubled,
+		// but no mirrored image the proxy missed.
+		"ghcr.io/org/docker.io/tool:1": {Class: imgDoubled},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("images\n%+v\nwant\n%+v", got, want)
 	}
 	if n := ci.Discovered(); n != 4 {
 		t.Errorf("discovered %d, want 4", n)
+	}
+
+	// A template that prepends an unmapped registry to a rewritten value
+	// still breaks an image the proxy touched.
+	k8s, err := parseMirrors("docker.io=mirror.example.com/dockerhub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, im := range chartImages(rendered, ann, k8s).Images {
+		if im.Ref == "registry.k8s.io/mirror.example.com/dockerhub/ingress-nginx/certgen:v1" && (im.Class != imgDoubled || !im.Mirrored) {
+			t.Errorf("target inside an unmapped registry's path: %+v", im)
+		}
 	}
 
 	ci = chartImages(rendered, nil, m)
@@ -100,6 +116,7 @@ func TestMissCause(t *testing.T) {
 		{RenderedImage{Class: imgRewritten, Mirrored: true}, ""},
 		{RenderedImage{Class: imgUnmapped, Reason: "no-mapping"}, ""},
 		{RenderedImage{Class: imgDoubled, Mirrored: true}, "doubled-registry"},
+		{RenderedImage{Class: imgDoubled}, ""},
 		{RenderedImage{Class: imgUnmappedMirrored, Mirrored: true, Reason: "template"}, "unmapped: template"},
 		{RenderedImage{Class: imgMissed, Mirrored: true, TestHook: true}, "not discovered: helm test hook"},
 		{RenderedImage{Class: imgMissed, Mirrored: true}, "not discovered"},

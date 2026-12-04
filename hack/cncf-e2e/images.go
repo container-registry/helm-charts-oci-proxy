@@ -47,7 +47,7 @@ type RenderedImage struct {
 	PodSpec bool     `json:"pod_spec"`
 	Kinds   []string `json:"kinds"`
 	// Mirrored is true when the proxy mirrors the image's registry (-mirrors)
-	// or rewrote it.
+	// or a mirror target starts the reference or sits inside its path.
 	Mirrored bool `json:"mirrored,omitempty"`
 	// Reason is the reason of the unmapped entry the image matched.
 	Reason string `json:"reason,omitempty"`
@@ -60,11 +60,13 @@ type RenderedImage struct {
 // empty for one that was, or whose registry is not mirrored.
 func (im RenderedImage) missCause() string {
 	switch {
+	case !im.Mirrored:
+		return ""
 	case im.Class == imgDoubled:
 		return imgDoubled
 	case im.Class == imgWrongReference:
 		return "rewritten to a different reference"
-	case !im.Mirrored || im.Class == imgRewritten || im.Class == imgNoInfo:
+	case im.Class == imgRewritten || im.Class == imgNoInfo:
 		return ""
 	case im.Class == imgUnmappedMirrored:
 		return "unmapped: " + im.Reason
@@ -278,11 +280,11 @@ func splitDocs(b []byte) ([][]byte, error) {
 
 // classify decides what the proxy did with one rendered image.
 func (ci *ChartImages) classify(im *RenderedImage, targets []string, m *mirrors) {
-	im.Class, im.Mirrored = classifyImage(im.Ref, targets), true
+	im.Class = classifyImage(im.Ref, targets)
+	im.Mirrored = m.mirrored(im.Ref) || containsTarget(im.Ref, targets)
 	if im.Class != "" {
 		return
 	}
-	im.Mirrored = m.mirrored(im.Ref)
 	switch u, ok := matchUnmapped(im.Ref, ci.Unmapped); {
 	case !ci.RewriteInfo && !ci.ExpectRewrite:
 		im.Class = imgNoInfo
@@ -331,6 +333,15 @@ func classifyImage(ref string, targets []string) string {
 		}
 	}
 	return ""
+}
+
+// containsTarget reports whether a mirror target starts the reference or
+// sits inside its path, where a template prepended a registry to it.
+func containsTarget(ref string, targets []string) bool {
+	return slices.ContainsFunc(targets, func(t string) bool {
+		t = strings.TrimSuffix(t, "/")
+		return hasPathPrefix(ref, t) || strings.Contains(ref, "/"+t+"/")
+	})
 }
 
 func hasPathPrefix(ref, prefix string) bool {
