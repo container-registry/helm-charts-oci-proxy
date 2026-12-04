@@ -46,22 +46,30 @@ func ParseHostPatterns(s string) ([]string, error) {
 		if _, err := path.Match(p, ""); err != nil || strings.ContainsAny(p, "/ ") {
 			return nil, fmt.Errorf("AUTO_PROVISION_HOSTS pattern %q is not a host pattern such as *.gcr.io", p)
 		}
-		_, p = normalizeHost(p)
-		out = append(out, p)
+		name, full := normalizeHost(p)
+		if net.ParseIP(name) != nil && strings.Contains(name, ":") {
+			// Unescaped, the brackets of an IPv6 literal are a character class.
+			full = strings.NewReplacer("[", `\[`, "]", `\]`).Replace(full)
+		}
+		out = append(out, full)
 	}
 	return out, nil
 }
 
 // normalizeHost lowercases host[:port] and drops the trailing dots of a fully
 // qualified name, which resolves like the name without them. It returns the
-// name without port and brackets, and the normalized host[:port].
+// name without port and IPv6 brackets, and the normalized host[:port]. Other
+// brackets are kept: in a pattern they are a path.Match character class.
 func normalizeHost(host string) (name, full string) {
 	h := strings.ToLower(host)
 	name, port := h, ""
 	if hn, p, err := net.SplitHostPort(h); err == nil {
 		name, port = hn, p
 	}
-	name = strings.TrimRight(strings.Trim(name, "[]"), ".")
+	if ip := strings.TrimSuffix(strings.TrimPrefix(name, "["), "]"); net.ParseIP(ip) != nil {
+		name = ip
+	}
+	name = strings.TrimRight(name, ".")
 	switch {
 	case port != "":
 		full = net.JoinHostPort(name, port)

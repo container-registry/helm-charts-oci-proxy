@@ -144,6 +144,24 @@ func TestParseHostPatterns(t *testing.T) {
 	}
 }
 
+// A character class at either end of a pattern is path.Match syntax, not the
+// brackets of an IPv6 literal; those have to match literally.
+func TestParseHostPatternsKeepsCharacterClasses(t *testing.T) {
+	got, err := ParseHostPatterns("[a-z]*.gcr.io,registry[0-9],[fd00::1]:5000,[fd00::2]")
+	if err != nil || strings.Join(got, ",") != `[a-z]*.gcr.io,registry[0-9],\[fd00::1\]:5000,\[fd00::2\]` {
+		t.Fatalf("%v %v", got, err)
+	}
+	c := ProvisionConfig{Allow: got, AllowPrivate: true}
+	for _, h := range []string{"eu.gcr.io", "registry7", "[fd00::1]:5000", "[fd00::2]"} {
+		if r := c.refusal(h); r != "" {
+			t.Errorf("%s refused: %s", h, r)
+		}
+	}
+	if c.refusal("f:5000") == "" {
+		t.Error("an IPv6 pattern matched as a character class")
+	}
+}
+
 // A fully qualified name with its trailing dot resolves like the name without
 // it, so it must be refused and allowed the same way.
 func TestRefusalIgnoresTrailingDot(t *testing.T) {
