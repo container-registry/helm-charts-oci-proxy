@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path/filepath"
 
@@ -98,6 +99,21 @@ func (m *Manifests) prepareStreamed(ctx context.Context, repoKey string, chartVe
 		}
 		if counter.n > maxDownloadSize {
 			return upstreamError("upstream %s response exceeds %d bytes", downloadURL, maxDownloadSize)
+		}
+		if ce, ok := rw.composed(); ok && plan.images != nil {
+			opt := *plan.images
+			before := len(opt.Composed)
+			opt.Composed = maps.Clone(opt.Composed)
+			if opt.Composed == nil {
+				opt.Composed = map[string]bool{}
+			}
+			maps.Copy(opt.Composed, ce.keys)
+			// Each pass only takes rewrites away, so a pass that finds nothing new
+			// cannot happen; the guard keeps a bug from preparing forever.
+			if len(opt.Composed) > before {
+				plan.images = &opt
+				return m.prepareStreamed(ctx, repoKey, chartVer, downloadURL, reference, plan)
+			}
 		}
 		if rw != nil {
 			// Only a chart that is served without its image rewrite counts as an

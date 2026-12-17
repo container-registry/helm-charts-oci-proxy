@@ -50,6 +50,7 @@ var fixtureCharts = []fixtureChart{
 	{host: hostCharts, repo: "fixtures", dir: "private"},
 	{host: hostCharts, repo: "fixtures", dir: "registry-keys"},
 	{host: hostCharts, repo: "fixtures", dir: "image-maps"},
+	{host: hostCharts, repo: "fixtures", dir: "parent-registry"},
 }
 
 // fixedModTime keeps the packaged archives, and so their digests, stable.

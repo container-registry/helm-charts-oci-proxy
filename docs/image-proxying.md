@@ -328,7 +328,7 @@ Reasons in `unmapped`:
 | `template` | the value contains `{{` |
 | `block-scalar` | the value is a YAML block scalar |
 | `escaped` | the registry part contains an escape sequence |
-| `implicit-registry-disabled` | the reference has no registry and `REWRITE_IMPLICIT_REGISTRY=false`, or it has a sibling `registry` key (chapter 7) |
+| `implicit-registry-disabled` | the reference has no registry and `REWRITE_IMPLICIT_REGISTRY=false`, or its registry comes from another key: a sibling `registry` key, a registry-only key, or the same image map in a parent chart or subchart (chapter 7) |
 | `nested-archive` | `from` is a `charts/*.tgz` archive inside the chart; it is passed through unchanged |
 | `images-annotation` | the chart's `images` annotation could not be rewritten to match its rewritten `values.yaml` (chapter 5), so none of the chart's images was rewritten |
 | `docker-hub-registry-only` | `from` is the value of a registry-only key that names Docker Hub without a namespace, and `docker.io` is mapped; see [Supported layouts](#supported-layouts) |
@@ -587,6 +587,14 @@ Therefore:
   registry-only key with a value ([Supported layouts](#supported-layouts)). With either, the templates compose
   the registry themselves; the reference stays unchanged and is listed with reason `implicit-registry-disabled`.
   ingress-nginx is such a chart: its `global.image.registry` is rewritten instead.
+- The same holds across charts. Helm merges a parent's `<subchart>:` values into the subchart's, so a parent that
+  overrides only `postgresql.image.repository: bitnamilegacy/postgresql` renders with the `image.registry` of the
+  postgresql subchart (apache-airflow 1.22.0, artifact-hub 1.26.0, gitea 12.7.0). Such a reference stays unchanged
+  and is listed with reason `implicit-registry-disabled`; the subchart's registry is rewritten, so the rendered
+  image still points at the target. The rule also applies when the parent sets the `registry` of a subchart map
+  without one, when the subchart has a registry-only key or a parent a `global` one, and when the subchart is a
+  `charts/*.tgz` archive, whose values are not read. A chart with such a map is downloaded a second time while it
+  is prepared, because its `values.yaml` precedes its subcharts in the archive.
 - A `name` key without a host is never treated as `docker.io`.
 - A `registry` value without a host, such as `registry: prom`, is a Docker Hub namespace. With
   `REWRITE_IMPLICIT_REGISTRY=true` the target is inserted in front of it; with `false` the reference is listed with
@@ -940,7 +948,7 @@ The proxy keeps prepared charts in memory per pod. Run one replica with the `Rec
 | Harbor projects not used | Robot permissions `project:list` and `registry:list`; `harbor_mapping_errors`; wait `IMAGE_MAPPING_TTL` + `MANIFEST_CACHE_TTL`. |
 | Bitnami install fails with "Original containers have been substituted" | The `images` annotation of the served chart (chapter 5). The chart must come from the proxy with rewriting enabled, not from upstream with `--set image.registry`. |
 | `ImagePullBackOff` on a rewritten image | Proxy cache project exists and is public, or `imagePullSecrets` is set; `proxy_cache_filter_pattern`. |
-| Image with a doubled registry | `REWRITE_IMPLICIT_REGISTRY=true` on a chart that prepends a registry from another key (chapter 7). Set it back to `false`. |
+| Image with a doubled registry | `REWRITE_IMPLICIT_REGISTRY=true` on a chart that prepends a registry from a key discovery does not know, such as one hard-coded in a template (chapter 7). Set it back to `false`. |
 
 ## 12. Configuration reference
 

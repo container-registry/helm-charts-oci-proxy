@@ -26,7 +26,7 @@ func runLayoutCases(t *testing.T, tests []layoutCase) {
 	t.Helper()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			splices, findings, err := RewriteValues(t.Context(), []byte(tt.in), "chart", Options{Mapping: layoutMapping, Implicit: tt.implicit})
+			splices, findings, _, err := RewriteValues(t.Context(), []byte(tt.in), "chart", Options{Mapping: layoutMapping, Implicit: tt.implicit})
 			if err != nil {
 				t.Fatalf("RewriteValues: %v", err)
 			}

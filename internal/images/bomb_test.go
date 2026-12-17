@@ -18,7 +18,7 @@ func TestMergeChainIsLinear(t *testing.T) {
 	}
 	// Without memoization the chain exceeds the work budget, so success is
 	// the deterministic check; no wall-clock bound is needed.
-	splices, _, err := RewriteValues(t.Context(), []byte(b.String()), ".", Options{Mapping: testMapping})
+	splices, _, _, err := RewriteValues(t.Context(), []byte(b.String()), ".", Options{Mapping: testMapping})
 	if err != nil {
 		t.Fatalf("depth 30 merge chain: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestMergeWorkIsBudgeted(t *testing.T) {
 	for i := range 2000 {
 		fmt.Fprintf(&b, "m%d: {<<: *base}\n", i)
 	}
-	_, _, err := RewriteValues(t.Context(), []byte(b.String()), ".", Options{Mapping: testMapping})
+	_, _, _, err := RewriteValues(t.Context(), []byte(b.String()), ".", Options{Mapping: testMapping})
 	if err == nil || !strings.Contains(err.Error(), "budget") {
 		t.Fatalf("want a budget error, got %v", err)
 	}
@@ -51,7 +51,7 @@ func TestRewriteValuesStopsWithContext(t *testing.T) {
 	for i := range 5000 {
 		fmt.Fprintf(&b, "m%d: {image: ghcr.io/x/y:1}\n", i)
 	}
-	if _, _, err := RewriteValues(ctx, []byte(b.String()), ".", Options{Mapping: testMapping}); !errors.Is(err, context.Canceled) {
+	if _, _, _, err := RewriteValues(ctx, []byte(b.String()), ".", Options{Mapping: testMapping}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled, got %v", err)
 	}
 }

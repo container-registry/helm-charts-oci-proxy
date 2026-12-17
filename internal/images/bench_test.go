@@ -55,7 +55,7 @@ func BenchmarkRewriteValuesKubePrometheusStack(b *testing.B) {
 	b.SetBytes(int64(len(src)))
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, _, err := RewriteValues(b.Context(), src, ".", Options{Mapping: benchMapping}); err != nil {
+		if _, _, _, err := RewriteValues(b.Context(), src, ".", Options{Mapping: benchMapping}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -66,7 +66,7 @@ func BenchmarkRewriteValues5MiB(b *testing.B) {
 	b.SetBytes(int64(len(src)))
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, _, err := RewriteValues(b.Context(), src, ".", Options{Mapping: benchMapping}); err != nil {
+		if _, _, _, err := RewriteValues(b.Context(), src, ".", Options{Mapping: benchMapping}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -81,7 +81,7 @@ func TestWorkBudgetFitsRealValues(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := newScanner(t.Context(), src, ".", Options{Mapping: benchMapping})
-		s.walk(&doc, "")
+		s.walk(&doc, "", "")
 		if s.err != nil {
 			t.Fatalf("%s: %v", name, s.err)
 		}

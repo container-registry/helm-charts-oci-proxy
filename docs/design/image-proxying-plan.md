@@ -388,6 +388,48 @@ Not done, by decision: rendering in the request path, container arguments, Confi
 `Images.lock`, `version`/`sha` aliases, `enabled` pruning, fuzzy candidates checked with HEAD, and registry
 defaults hard-coded in templates (oauth2-proxy, longhorn, traefik).
 
+## Decisions (2026-12-17): registries from another chart
+
+20. **An image map gets no implied docker.io when another chart of the archive supplies its registry.** Helm merges
+    a parent's `<subchart>:` values into the subchart's. apache-airflow 1.22.0 sets only
+    `postgresql.image.repository: bitnamilegacy/postgresql`; the bitnami postgresql subchart keeps
+    `image.registry: docker.io` and renders `{{ registry }}/{{ repository }}`. With `REWRITE_IMPLICIT_REGISTRY=true`
+    the parent's repository got the target and the subchart's registry was rewritten too, rendering
+    `<target>/<target>/bitnamilegacy/postgresql`. artifact-hub 1.26.0 (`postgresql.image.repository:
+    artifacthub/postgres`, subchart `registry: registry-1.docker.io`, also read by the parent's `_helpers.tpl`) and
+    gitea 12.7.0 (`postgresql-ha.postgresql.image.repository`, `postgresql-ha.pgpool.image.repository`,
+    `valkey-cluster.image.repository`) are the same construct: these were all 5 doubled registries. Such a reference
+    now stays unchanged with reason `implicit-registry-disabled`; the subchart's registry is rewritten, so the
+    rendered image is `<target>/bitnamilegacy/postgresql`. The check follows the values path through the subchart
+    keys (the subchart's Chart.yaml name and the parent's `alias`es, nested subcharts too) in both directions: a
+    subchart map with a registry key, or a parent override of a subchart map with one; a chart-wide registry of
+    the subchart or a `global` one of a parent; and a `charts/*.tgz` subchart, whose values are not read. Paths
+    through sequences are ignored, because Helm replaces sequences instead of merging them.
+    `values.yaml` precedes `charts/` in an archive and is already streamed when the subchart is read, so such a
+    chart is prepared a second time with the affected maps excluded (one more download, only for these charts;
+    each pass only removes rewrites, so it ends after the second).
+
+Bulk check after decision 20 (2026-12-17, `hack/cncf-e2e -set popular,graduated`, one Artifact Hub discovery for all
+runs, 241 packages, 197 checked, 185 rendered, helm v3.22.1 built with Kubernetes 1.37, mirrors for docker.io,
+quay.io, ghcr.io and registry.k8s.io given with `-mirrors`; "before" is 8ff7a3f). Charts moved on since 2026-12-04:
+gitea's latest is now 13.0.0-rc7, which has no subchart, so gitea 12.7.0 was rendered through both builds separately
+(3 doubled before, 0 after).
+
+| Setting | Before | After |
+|---|---|---|
+| `REWRITE_IMPLICIT_REGISTRY=false` | 251 of 365 (68.8%), 0 doubled, 0 wrong | 251 of 365 (68.8%), 0 doubled, 0 wrong |
+| `REWRITE_IMPLICIT_REGISTRY=true` | 328 of 366 (89.6%), 2 doubled, 0 wrong | 330 of 366 (90.2%), 0 doubled, 0 wrong |
+
+A per-chart comparison of the image classes found no chart that lost a rewritten image or gained a missed,
+doubled, wrong or unmapped-mirrored one with either setting; with the default the results are identical. Discovery
+coverage is 96.1% (default) and 95.1% (implicit on); the difference is 4 images that the default lists as
+`implicit-registry-disabled` and that implicit rewriting leaves to template defaults (airflow's
+`defaultAirflowRepository`, consul, gatekeeper, traefik), rendered unchanged in both runs.
+
+Evidence on the default of `REWRITE_IMPLICIT_REGISTRY` (Decision 3 asked for no doubled registries): with `true`
+there are now 0 doubled registries and 0 wrong references over the 185 rendered charts, rewrite coverage is 21.4
+points higher, and no chart is worse than with `false`. The default stays `false` until it is changed by decision.
+
 ## Review log
 
 - Corrected "go-containerregistry is already a dependency": it is not in go.mod or go.sum; marked

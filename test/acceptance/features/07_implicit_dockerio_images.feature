@@ -1,7 +1,7 @@
 Feature: 7. Implicit docker.io images
   References without a registry are Docker Hub images. With REWRITE_IMPLICIT_REGISTRY=false (default)
   they are reported as unmapped; with true they are treated as docker.io and rewritten, but only when
-  no sibling registry key exists in the same map.
+  no sibling registry key exists in the same map, nor in the same map of a parent chart or subchart.
 
   Background:
     Given the chart repositories of the user guide are served
@@ -52,3 +52,14 @@ Feature: 7. Implicit docker.io images
     Then the rendered images include "harbor.example.com/dockerhub-proxy/chubaofs/cfs-server:3.2.0"
     And the rendered images include "harbor.example.com/dockerhub-proxy/prom/prometheus:v2.55.1"
     And no rendered image contains "harbor.example.com" twice
+
+  Scenario: A parent chart overriding a subchart's repository keeps the subchart's registry
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=docker.io=harbor.example.com/dockerhub-proxy REWRITE_IMPLICIT_REGISTRY=true
+    When I render "charts.example.com/fixtures/parent-registry" version "0.1.0" through the proxy
+    Then the rendered images are:
+      """
+      image: "harbor.example.com/dockerhub-proxy/apache/airflow:3.2.2"
+      image: "harbor.example.com/dockerhub-proxy/bitnamilegacy/postgresql:16.1.0"
+      """
+    And no rendered image contains "harbor.example.com" twice
+    And the annotation "unmapped" contains an entry from "bitnamilegacy/postgresql:16.1.0" with reason "implicit-registry-disabled"

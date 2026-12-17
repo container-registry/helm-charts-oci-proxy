@@ -17,6 +17,41 @@ type Options struct {
 	Mapping *Mapping
 	// Implicit rewrites references without a registry as docker.io.
 	Implicit bool
+	// Composed holds ComposedKey values of image maps whose registry another
+	// chart of the archive supplies; their references are not given docker.io.
+	Composed map[string]bool
+}
+
+// ComposedKey names the image map at the dot-separated key path p in the
+// values of chart directory dir.
+func ComposedKey(dir, p string) string { return dir + "\x00" + p }
+
+// Layout is what a values file tells about the registries its templates
+// compose, for the image maps that another chart of the archive overrides
+// or provides defaults for.
+type Layout struct {
+	// Registries are the dot-separated key paths of maps with a registry
+	// key, even an empty one, outside sequences: Helm merges maps of a
+	// parent's values into its subchart's but replaces sequences.
+	Registries []string
+	// ChartRegistry is set by a registry-only key with a registry value.
+	ChartRegistry bool
+	// GlobalRegistry is set when that key is under global, which Helm also
+	// passes to the subcharts.
+	GlobalRegistry bool
+}
+
+// noPath is the key path inside a sequence.
+const noPath = "\x00"
+
+func childPath(p, key string) string {
+	switch p {
+	case noPath:
+		return noPath
+	case "":
+		return key
+	}
+	return p + "." + key
 }
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
@@ -64,24 +99,25 @@ func Apply(src []byte, splices []Splice) []byte {
 // splices that replace the registry of every mapped one in place, sorted by
 // offset; none when nothing is rewritten. dir is recorded in the findings. An
 // error means the file cannot be rewritten safely.
-func RewriteValues(ctx context.Context, src []byte, dir string, opt Options) (splices []Splice, findings []Finding, err error) {
+func RewriteValues(ctx context.Context, src []byte, dir string, opt Options) (splices []Splice, findings []Finding, layout Layout, err error) {
 	body := bytes.TrimPrefix(src, utf8BOM)
 	var doc yaml.Node
 	if err := yaml.Unmarshal(body, &doc); err != nil {
-		return nil, nil, err
+		return nil, nil, Layout{}, err
 	}
 	s := newScanner(ctx, body, dir, opt)
 	s.rootRegistryKeys(&doc)
-	s.walk(&doc, "")
+	s.walk(&doc, "", "")
 	s.finish()
 	if s.err != nil {
-		return nil, nil, s.err
+		return nil, nil, Layout{}, s.err
 	}
 	splices, err = s.text.splices(s.edits, len(src)-len(body))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, Layout{}, err
 	}
-	return splices, s.findings, nil
+	s.layout.ChartRegistry = s.chartRegistry
+	return splices, s.findings, s.layout, nil
 }
 
 type scanner struct {
@@ -101,11 +137,13 @@ type scanner struct {
 	// implicit are rewrites of references without a registry, held back
 	// until the whole file is read; see finish.
 	implicit []implicitRewrite
+	layout   Layout
 }
 
 type implicitRewrite struct {
 	finding int
 	edits   []edit
+	path    string
 }
 
 func newScanner(ctx context.Context, body []byte, dir string, opt Options) *scanner {
@@ -136,8 +174,8 @@ func resolve(n *yaml.Node) *yaml.Node {
 
 // walk visits every mapping once, also through aliases, so an anchored image
 // is found once however often it is referenced. key is the key n is the value
-// of, empty for a sequence item and the document.
-func (s *scanner) walk(n *yaml.Node, key string) {
+// of, empty for a sequence item and the document; p is the key path of n.
+func (s *scanner) walk(n *yaml.Node, key, p string) {
 	n = resolve(n)
 	if n == nil || s.err != nil || s.visited[n] {
 		return
@@ -148,12 +186,12 @@ func (s *scanner) walk(n *yaml.Node, key string) {
 	switch n.Kind {
 	case yaml.DocumentNode:
 		for _, c := range n.Content {
-			s.walk(c, "")
+			s.walk(c, "", p)
 		}
 	case yaml.SequenceNode:
 		s.visited[n] = true
 		for _, c := range n.Content {
-			s.walk(c, "")
+			s.walk(c, "", noPath)
 		}
 	case yaml.MappingNode:
 		s.visited[n] = true
@@ -162,14 +200,20 @@ func (s *scanner) walk(n *yaml.Node, key string) {
 			s.err = err
 			return
 		}
-		isImage := s.image(fields, key)
+		if _, has := registryOf(fields); has && p != noPath && p != "" {
+			s.layout.Registries = append(s.layout.Registries, p)
+		}
+		isImage := s.image(fields, key, p)
 		s.references(n, fields, key, isImage)
 		if key == "global" {
 			// Istio nests its global values under another key.
-			s.registryOnly(fields["hub"])
+			if s.registryOnly(fields["hub"]) {
+				s.layout.GlobalRegistry = true
+			}
 		}
 		for i := 1; i < len(n.Content); i += 2 {
-			s.walk(n.Content[i], n.Content[i-1].Value)
+			k := n.Content[i-1].Value
+			s.walk(n.Content[i], k, childPath(p, k))
 		}
 	}
 }
@@ -257,9 +301,9 @@ func imageLike(key string) bool {
 
 // image reports the reference a mapping describes, if any: a repository,
 // image or name string, optionally with registry, tag and digest siblings.
-// key is the key of the mapping. It returns false when the mapping names no
-// image.
-func (s *scanner) image(fields map[string]*yaml.Node, key string) bool {
+// key is the key of the mapping and p its key path. It returns false when the
+// mapping names no image.
+func (s *scanner) image(fields map[string]*yaml.Node, key, p string) bool {
 	nameNode, byName := strScalar(fields["repository"]), false
 	if nameNode == nil || nameNode.Value == "" {
 		nameNode = strScalar(fields["image"])
@@ -402,7 +446,7 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string) bool {
 	f.Target, f.Library = t, lib
 	s.findings = append(s.findings, f)
 	if hostText == "" && !namespace {
-		s.implicit = append(s.implicit, implicitRewrite{finding: len(s.findings) - 1, edits: edits})
+		s.implicit = append(s.implicit, implicitRewrite{finding: len(s.findings) - 1, edits: edits, path: p})
 	} else {
 		s.edits = append(s.edits, edits...)
 	}
@@ -410,16 +454,20 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string) bool {
 }
 
 // finish applies the held-back implicit docker.io rewrites, unless the file
-// has a chart-wide registry: ingress-nginx renders
-// global.image.registry/ingress-nginx/controller, and a docker.io target
-// inserted there would double the registry.
+// has a chart-wide registry or another chart supplies the map's registry:
+// ingress-nginx renders global.image.registry/ingress-nginx/controller, and a
+// docker.io target inserted there would double the registry.
 func (s *scanner) finish() {
 	for _, r := range s.implicit {
-		if !s.chartRegistry {
+		f := &s.findings[r.finding]
+		composed := r.path != noPath && s.opt.Composed[ComposedKey(s.dir, r.path)]
+		if !s.chartRegistry && !composed {
 			s.edits = append(s.edits, r.edits...)
+			if r.path != noPath {
+				f.Path = r.path
+			}
 			continue
 		}
-		f := &s.findings[r.finding]
 		f.Reason, f.Target, f.Library = ReasonImplicitDisabled, "", false
 	}
 	s.implicit = nil
@@ -448,11 +496,12 @@ func (s *scanner) rootRegistryKeys(doc *yaml.Node) {
 	if global == nil {
 		return
 	}
-	s.registryOnly(global["imageRegistry"])
-	s.registryOnly(global["registry"])
+	g := s.registryOnly(global["imageRegistry"])
+	g = s.registryOnly(global["registry"]) || g
 	if image := s.mapping(global["image"]); image != nil {
-		s.registryOnly(image["registry"])
+		g = s.registryOnly(image["registry"]) || g
 	}
+	s.layout.GlobalRegistry = s.layout.GlobalRegistry || g
 }
 
 // mapping returns the effective keys of n, nil when n is no mapping.
@@ -470,27 +519,28 @@ func (s *scanner) mapping(n *yaml.Node) map[string]*yaml.Node {
 
 // registryOnly rewrites the host of a key that holds only a registry,
 // host[:port][/path], such as global.imageRegistry. The finding names the
-// registry, not an image, so it is partial.
-func (s *scanner) registryOnly(n *yaml.Node) {
+// registry, not an image, so it is partial. It reports whether the key holds
+// a registry the templates prepend.
+func (s *scanner) registryOnly(n *yaml.Node) bool {
 	v := strScalar(n)
 	if v == nil || v.Value == "" || s.err != nil {
-		return
+		return false
 	}
 	switch {
 	case strings.Contains(v.Value, "{{"):
 		s.chartRegistry = true
 		s.skip(v.Value, "", ReasonTemplate)
-		return
+		return true
 	case strings.Contains(v.Value, "://"):
-		return
+		return false
 	case isBlock(v):
 		s.chartRegistry = true
 		s.skip(strings.TrimSpace(v.Value), "", ReasonBlockScalar)
-		return
+		return true
 	}
 	h, rest, _ := strings.Cut(v.Value, "/")
 	if !isHost(h) || !ValidHost(h) || rest != "" && !validRepository(v.Value) {
-		return
+		return false
 	}
 	s.chartRegistry = true
 	f := Finding{Dir: s.dir, Base: v.Value, HostLen: len(h), Host: CanonicalHost(h), Partial: true}
@@ -503,22 +553,23 @@ func (s *scanner) registryOnly(n *yaml.Node) {
 	}
 	if f.Reason != "" {
 		s.findings = append(s.findings, f)
-		return
+		return true
 	}
 	e := edit{node: v, k: len(h), repl: t}
 	ok, err := s.text.locate(&e)
 	if err != nil {
 		s.err = err
-		return
+		return true
 	}
 	if !ok {
 		f.Reason = ReasonEscaped
 		s.findings = append(s.findings, f)
-		return
+		return true
 	}
 	f.Target = t
 	s.findings = append(s.findings, f)
 	s.edits = append(s.edits, e)
+	return true
 }
 
 // references reports the reference strings of a mapping that are found by
@@ -550,7 +601,7 @@ func (s *scanner) reference(n, tag *yaml.Node) {
 			return
 		}
 	}
-	s.image(map[string]*yaml.Node{"image": v, "tag": tag}, "")
+	s.image(map[string]*yaml.Node{"image": v, "tag": tag}, "", noPath)
 }
 
 // registryOf returns the node a mapping takes its registry from and whether

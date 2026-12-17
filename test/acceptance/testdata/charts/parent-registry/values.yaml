@@ -1,0 +1,9 @@
+images:
+  airflow:
+    repository: apache/airflow
+    tag: 3.2.2
+postgresql:
+  enabled: true
+  image:
+    repository: bitnamilegacy/postgresql
+    tag: "16.1.0"

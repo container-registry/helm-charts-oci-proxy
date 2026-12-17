@@ -49,6 +49,9 @@ type Finding struct {
 	// Partial marks a finding that is not a pullable reference, see
 	// Rewritten.Partial.
 	Partial bool
+	// Path is the dot-separated key path of the image map of a reference
+	// rewritten with an implied docker.io; empty for every other finding.
+	Path string
 }
 
 // Repositories returns the reference without tag and digest as written and,

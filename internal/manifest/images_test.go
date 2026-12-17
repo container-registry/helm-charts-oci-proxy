@@ -283,7 +283,7 @@ func TestExpiredVersionIsPreparedAgain(t *testing.T) {
 // down: the chart is served with its images unchanged and counted.
 func TestImages_PanicServesImagesUnchanged(t *testing.T) {
 	orig := rewriteValues
-	rewriteValues = func(context.Context, []byte, string, images.Options) ([]images.Splice, []images.Finding, error) {
+	rewriteValues = func(context.Context, []byte, string, images.Options) ([]images.Splice, []images.Finding, images.Layout, error) {
 		panic("boom")
 	}
 	t.Cleanup(func() { rewriteValues = orig })

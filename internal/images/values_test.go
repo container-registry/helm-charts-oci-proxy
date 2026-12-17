@@ -15,7 +15,7 @@ var testMapping = NewMapping(map[string]string{
 
 func rewrite(t *testing.T, values string, implicit bool) (string, Report) {
 	t.Helper()
-	splices, findings, err := RewriteValues(t.Context(), []byte(values), "chart", Options{Mapping: testMapping, Implicit: implicit})
+	splices, findings, _, err := RewriteValues(t.Context(), []byte(values), "chart", Options{Mapping: testMapping, Implicit: implicit})
 	if err != nil {
 		t.Fatalf("RewriteValues: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestRewriteValuesSpliceOnlyKeepsFormatting(t *testing.T) {
 
 func TestRewriteValuesCRLFAndBOM(t *testing.T) {
 	in := "\xEF\xBB\xBFa: 1\r\nimage:\r\n  repository: quay.io/x/y\r\n"
-	splices, findings, err := RewriteValues(t.Context(), []byte(in), "c", Options{Mapping: testMapping})
+	splices, findings, _, err := RewriteValues(t.Context(), []byte(in), "c", Options{Mapping: testMapping})
 	out := Apply([]byte(in), splices)
 	if err != nil {
 		t.Fatal(err)
@@ -252,18 +252,18 @@ func TestRewriteValuesDuplicateImageKeyFails(t *testing.T) {
 		"image:\n  repository: quay.io/org/broken\n  tag: \"1\"\nimage:\n  repository: quay.io/org/again\n",
 		"image:\n  repository: quay.io/org/broken\n  repository: quay.io/org/again\n",
 	} {
-		if _, _, err := RewriteValues(t.Context(), []byte(in), "c", Options{Mapping: testMapping}); err == nil {
+		if _, _, _, err := RewriteValues(t.Context(), []byte(in), "c", Options{Mapping: testMapping}); err == nil {
 			t.Errorf("a repeated image key in one mapping must fail:\n%s", in)
 		}
 	}
 	in := "a: 1\na: 2\nimage: quay.io/x/y:1\n"
-	if _, _, err := RewriteValues(t.Context(), []byte(in), "c", Options{Mapping: testMapping}); err != nil {
+	if _, _, _, err := RewriteValues(t.Context(), []byte(in), "c", Options{Mapping: testMapping}); err != nil {
 		t.Errorf("a repeated key that names no image part must not fail: %v", err)
 	}
 }
 
 func TestRewriteValuesInvalidYAMLFails(t *testing.T) {
-	if _, _, err := RewriteValues(t.Context(), []byte("a: [\n"), "c", Options{Mapping: testMapping}); err == nil {
+	if _, _, _, err := RewriteValues(t.Context(), []byte("a: [\n"), "c", Options{Mapping: testMapping}); err == nil {
 		t.Fatal("want an error")
 	}
 }

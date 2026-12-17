@@ -174,7 +174,7 @@ func TestAnnotationConflicts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			splices, _, _ := RewriteChartYAML(t.Context(), []byte(tc.chart), "valkey", opt)
-			_, vf, err := RewriteValues(t.Context(), []byte(tc.values), "valkey", opt)
+			_, vf, _, err := RewriteValues(t.Context(), []byte(tc.values), "valkey", opt)
 			if err != nil {
 				t.Fatal(err)
 			}

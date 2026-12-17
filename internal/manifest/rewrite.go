@@ -57,6 +57,9 @@ type rewriteResult struct {
 	// images annotation of every Chart.yaml as published and as rewritten.
 	values      []images.Finding
 	annotations [][2]string
+	// layouts are what each chart directory tells about its image
+	// registries, see composedRegistries.
+	layouts map[string]*chartLayout
 }
 
 func (r rewriteResult) modified() bool { return len(r.replace) > 0 }
@@ -95,6 +98,14 @@ func (e imageError) Unwrap() error { return e.error }
 func (r *rewriteReader) failed() bool {
 	var re rewriteError
 	return stderrors.As(r.err, &re)
+}
+
+// composed returns the composedError the rewrite ended with, if any. Call it
+// after Close.
+func (r *rewriteReader) composed() (composedError, bool) {
+	var ce composedError
+	ok := r != nil && stderrors.As(r.err, &ce)
+	return ce, ok
 }
 
 // imagesFailed returns the failure of the image rewrite, if it failed. Call
@@ -266,7 +277,7 @@ func (r rewriteResult) checkAnnotations() error {
 // registries of every chart directory's values.yaml and images annotations
 // rewritten by plan.images.
 func rewriteChart(ctx context.Context, dst io.Writer, src io.Reader, plan rewritePlan, log Logger) (rewriteResult, error) {
-	res := rewriteResult{replace: map[int][]images.Splice{}, appVersions: map[string]string{}}
+	res := rewriteResult{replace: map[int][]images.Splice{}, appVersions: map[string]string{}, layouts: map[string]*chartLayout{}}
 	err := copyArchive(dst, src, func(i int, hd *tar.Header, r io.Reader) (io.Reader, int64, error) {
 		content, err := rewriteEntry(ctx, &res, i, hd, r, plan, log)
 		if content == nil || err != nil {
@@ -274,6 +285,14 @@ func rewriteChart(ctx context.Context, dst io.Writer, src io.Reader, plan rewrit
 		}
 		return bytes.NewReader(content), int64(len(content)), nil
 	})
+	if err == nil && plan.images != nil && plan.images.Implicit {
+		err = guardImages(log, func() error {
+			if keys := res.composedRegistries(); len(keys) > 0 {
+				return composedError{keys: keys}
+			}
+			return nil
+		})
+	}
 	if err == nil && plan.images != nil {
 		err = guardImages(log, res.checkAnnotations)
 	}
@@ -314,6 +333,7 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 				var found []images.Finding
 				var appVersion string
 				splices, found, appVersion = images.RewriteChartYAML(ctx, data, chartDir, *plan.images)
+				res.recordChartYAML(chartDir, data)
 				res.findings = append(res.findings, found...)
 				res.appVersions[chartDir] = appVersion
 				out = images.Apply(data, splices)
@@ -354,6 +374,9 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 		return out, err
 	case plan.images != nil && strings.HasSuffix(file, ".tgz") && path.Base(dir) == "charts" && isChartDir(path.Dir(dir)):
 		res.findings = append(res.findings, images.Finding{Dir: chartDir, Base: hd.Name, Reason: images.ReasonNestedArchive})
+		// chartDir is the charts directory here; the archive belongs to its parent.
+		l := res.layout(path.Dir(chartDir))
+		l.nested = append(l.nested, file)
 	}
 	return nil, nil
 }
@@ -361,7 +384,7 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 // rewriteValuesEntry rewrites the images of values.yaml entry i and records
 // its splices and findings in res.
 func rewriteValuesEntry(ctx context.Context, res *rewriteResult, i int, name, chartDir string, data []byte, opt images.Options) ([]byte, error) {
-	splices, found, err := rewriteValues(ctx, data, chartDir, opt)
+	splices, found, layout, err := rewriteValues(ctx, data, chartDir, opt)
 	if err != nil {
 		// A file Helm cannot load either makes the chart invalid however its
 		// images are handled; serving it without them would fail the same way.
@@ -373,6 +396,7 @@ func rewriteValuesEntry(ctx context.Context, res *rewriteResult, i int, name, ch
 	}
 	res.findings = append(res.findings, found...)
 	res.values = append(res.values, found...)
+	res.layout(chartDir).values = layout
 	if len(splices) == 0 {
 		return data, nil
 	}
