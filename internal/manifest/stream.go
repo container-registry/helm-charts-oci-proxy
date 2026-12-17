@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	errChartTooLarge = stderrors.New("decompressed chart is larger than the maximum file size")
 	chartDrivePath = regexp.MustCompile(`^[a-zA-Z]:/`)
 	utf8BOM        = []byte{0xEF, 0xBB, 0xBF}
 )
@@ -70,7 +71,7 @@ func readChartMetadata(r io.Reader) (*chart.Metadata, error) {
 			return nil, stderrors.New("chart yaml not in base directory")
 		}
 		if hd.Size > remaining {
-			return nil, fmt.Errorf("decompressed chart is larger than the maximum file size %d", loader.MaxDecompressedChartSize)
+			return nil, fmt.Errorf("%w %d", errChartTooLarge, loader.MaxDecompressedChartSize)
 		}
 		if hd.Size > loader.MaxDecompressedFileSize {
 			return nil, fmt.Errorf("decompressed chart file %q is larger than the maximum file size %d", hd.Name, loader.MaxDecompressedFileSize)
@@ -88,7 +89,7 @@ func readChartMetadata(r io.Reader) (*chart.Metadata, error) {
 		}
 		remaining -= written
 		if written < hd.Size || remaining <= 0 {
-			return nil, fmt.Errorf("decompressed chart is larger than the maximum file size %d", loader.MaxDecompressedChartSize)
+			return nil, fmt.Errorf("%w %d", errChartTooLarge, loader.MaxDecompressedChartSize)
 		}
 		files++
 		if keep {

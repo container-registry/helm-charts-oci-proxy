@@ -1,0 +1,63 @@
+[
+ {
+  "repository_id": "61b55c4e-f8ef-4a51-9595-695560540ca3",
+  "name": "prometheus-community",
+  "display_name": "prometheus-community",
+  "url": "https://prometheus-community.github.io/helm-charts",
+  "kind": 0,
+  "verified_publisher": true,
+  "official": false,
+  "cncf": true,
+  "disabled": false,
+  "organization_name": "prometheus",
+  "organization_display_name": "Prometheus"
+ },
+ {
+  "repository_id": "f4c99bff-136d-4481-b701-9964b6c28e6e",
+  "name": "cert-manager",
+  "display_name": "cert-manager",
+  "url": "https://charts.jetstack.io",
+  "kind": 0,
+  "verified_publisher": true,
+  "official": false,
+  "disabled": false,
+  "organization_name": "cert-manager",
+  "organization_display_name": "cert-manager"
+ },
+ {
+  "repository_id": "d97f5bd3-2f96-4cd8-a8a1-6ae67765110d",
+  "name": "istio-official",
+  "display_name": "Istio",
+  "url": "https://istio-release.storage.googleapis.com/charts",
+  "kind": 0,
+  "verified_publisher": true,
+  "official": true,
+  "cncf": true,
+  "disabled": false,
+  "organization_name": "istio",
+  "organization_display_name": "Istio"
+ },
+ {
+  "repository_id": "c29a8d08-4b8c-4e26-912e-a0cb88f95c7a",
+  "name": "a10-prometheus-exporter",
+  "display_name": "a10-prometheus-exporter",
+  "url": "https://a10networks.github.io/acos-prometheus-exporter-helm-chart/",
+  "kind": 0,
+  "verified_publisher": false,
+  "official": false,
+  "disabled": false,
+  "user_alias": "devendra-bhatt-a10"
+ },
+ {
+  "repository_id": "64117528-d525-41d6-862c-41a43207c431",
+  "name": "bitnami",
+  "display_name": "Bitnami",
+  "url": "https://charts.bitnami.com/bitnami",
+  "kind": 0,
+  "verified_publisher": true,
+  "official": false,
+  "disabled": false,
+  "organization_name": "bitnami",
+  "organization_display_name": "Bitnami"
+ }
+]

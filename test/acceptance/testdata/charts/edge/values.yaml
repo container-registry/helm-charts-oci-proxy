@@ -1,0 +1,64 @@
+# Edge cases for image discovery and rewriting.
+
+# Single-string form: only the ghcr.io prefix is replaced.
+single:
+  image: "ghcr.io/x/y:1"
+
+# Digest only: kept unchanged.
+digestOnly:
+  image: ghcr.io/x/digest@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+# Tag and digest: both kept.
+tagAndDigest:
+  repository: ghcr.io/x/both
+  tag: "1.2"
+  digest: sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+# YAML reads 1.10 as the number 1.1; the source text is 1.10.
+floaty:
+  registry: ghcr.io
+  repository: x/floaty
+  tag: 1.10
+
+# Single-segment Docker Hub repository: library/ is inserted.
+dockerhub:
+  image: docker.io/nginx:1.27
+
+# A registry without a mapping in the edge scenarios.
+k8s:
+  registry: registry.k8s.io
+  repository: pause
+  tag: "3.10"
+
+# Templates are skipped.
+templated:
+  image: "{{ .Values.single.image }}"
+
+# Block scalars are skipped.
+block:
+  image: |
+    ghcr.io/x/block:1
+
+# An escape sequence in the registry part is skipped.
+escaped:
+  image: "gh\u0063r.io/x/esc:1"
+
+# URLs are not image references.
+url:
+  image: https://ghcr.io/x/url:1
+
+# Anchors, aliases and merge keys are followed.
+base: &base
+  registry: ghcr.io
+  repository: x/anchored
+  tag: "3"
+anchored: *base
+merged:
+  <<: *base
+  tag: "4"
+
+# A sibling registry key exists (empty), so the implicit docker.io rule does not apply.
+siblingRegistry:
+  registry: ""
+  repository: bitnami/redis
+  tag: "7"

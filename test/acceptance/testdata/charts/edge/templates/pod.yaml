@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-edge
+spec:
+  containers:
+    - name: single
+      image: {{ .Values.single.image | quote }}
+    - name: digest-only
+      image: {{ .Values.digestOnly.image }}
+    - name: both
+      image: "{{ .Values.tagAndDigest.repository }}:{{ .Values.tagAndDigest.tag }}@{{ .Values.tagAndDigest.digest }}"
+    - name: floaty
+      image: "{{ .Values.floaty.registry }}/{{ .Values.floaty.repository }}:{{ .Values.floaty.tag }}"
+    - name: dockerhub
+      image: {{ .Values.dockerhub.image }}
+    - name: k8s
+      image: "{{ .Values.k8s.registry }}/{{ .Values.k8s.repository }}:{{ .Values.k8s.tag }}"
+    - name: anchored
+      image: "{{ .Values.anchored.registry }}/{{ .Values.anchored.repository }}:{{ .Values.anchored.tag }}"
+    - name: merged
+      image: "{{ .Values.merged.registry }}/{{ .Values.merged.repository }}:{{ .Values.merged.tag }}"
+    - name: inline
+      image: busybox:1.36

@@ -23,7 +23,7 @@ func TestLoadOrDiscover_RediscoversOnQueryChange(t *testing.T) {
 	defer srv.Close()
 
 	path := filepath.Join(t.TempDir(), "discovery.json")
-	raw, _ := json.Marshal(Discovery{Query: discoveryQuery(false), Total: 0})
+	raw, _ := json.Marshal(Discovery{Query: discoveryQuery(false), Source: srv.URL, Total: 0})
 	if err := os.WriteFile(path, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -37,5 +37,21 @@ func TestLoadOrDiscover_RediscoversOnQueryChange(t *testing.T) {
 	}
 	if cached || d.Query != discoveryQuery(true) || len(d.Packages) != 1 || searches.Load() != 1 {
 		t.Errorf("other query: cached=%v query=%q packages=%d searches=%d; want a fresh discovery", cached, d.Query, len(d.Packages), searches.Load())
+	}
+}
+
+// A cache made against another -artifacthub endpoint must not be reused.
+func TestLoadOrRun_RediscoversOnSourceChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "discovery-popular.json")
+	runs := 0
+	run := func() (*Discovery, error) { runs++; return &Discovery{Query: "q"}, nil }
+	if _, cached, err := loadOrRun(path, false, "https://a.example.com", "q", run); err != nil || cached {
+		t.Fatalf("first run: cached=%v err=%v", cached, err)
+	}
+	if _, cached, err := loadOrRun(path, false, "https://a.example.com", "q", run); err != nil || !cached {
+		t.Fatalf("same source: cached=%v err=%v; want the cache", cached, err)
+	}
+	if _, cached, err := loadOrRun(path, false, "https://b.example.com", "q", run); err != nil || cached || runs != 2 {
+		t.Errorf("other source: cached=%v runs=%d err=%v; want a fresh discovery", cached, runs, err)
 	}
 }

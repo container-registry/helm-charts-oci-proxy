@@ -16,25 +16,40 @@ import (
 )
 
 type DiscoverySummary struct {
-	Query     string    `json:"query"`
-	FetchedAt time.Time `json:"fetched_at"`
-	Packages  int       `json:"packages"`
-	Cached    bool      `json:"cached"`
-	Warning   string    `json:"warning,omitempty"`
+	Set        string         `json:"set"`
+	Query      string         `json:"query"`
+	FetchedAt  time.Time      `json:"fetched_at"`
+	Packages   int            `json:"packages"`
+	Cached     bool           `json:"cached"`
+	Warning    string         `json:"warning,omitempty"`
+	Projects   []ProjectMatch `json:"projects,omitempty"`
+	Unmatched  []string       `json:"unmatched,omitempty"`
+	NoPackages []string       `json:"no_packages,omitempty"`
+}
+
+func summarize(d *Discovery, cached bool) DiscoverySummary {
+	return DiscoverySummary{
+		Set: d.Set, Query: d.Query, FetchedAt: d.FetchedAt, Packages: len(d.Packages), Cached: cached, Warning: d.Warning,
+		Projects: d.Projects, Unmatched: d.Unmatched, NoPackages: d.NoPackages,
+	}
 }
 
 type Report struct {
-	Label       string           `json:"label,omitempty"`
-	Proxy       string           `json:"proxy"`
-	StartedAt   time.Time        `json:"started_at"`
-	WallSeconds float64          `json:"wall_seconds"`
-	Concurrency int              `json:"concurrency"`
-	PerHost     int              `json:"per_host"`
-	AllVersions bool             `json:"all_versions"`
-	Discovery   DiscoverySummary `json:"discovery"`
-	Memory      *memStats        `json:"memory"`
-	Counters    map[string]any   `json:"proxy_counters,omitempty"`
-	Results     []Result         `json:"results"`
+	Label         string                 `json:"label,omitempty"`
+	Proxy         string                 `json:"proxy"`
+	StartedAt     time.Time              `json:"started_at"`
+	WallSeconds   float64                `json:"wall_seconds"`
+	Concurrency   int                    `json:"concurrency"`
+	PerHost       int                    `json:"per_host"`
+	AllVersions   bool                   `json:"all_versions"`
+	Sets          []string               `json:"sets"`
+	MirrorTargets []string               `json:"mirror_targets,omitempty"`
+	Images        bool                   `json:"images"`
+	Discovery     []DiscoverySummary     `json:"discovery"`
+	ImageStats    map[string]*ImageStats `json:"image_stats,omitempty"`
+	Memory        *memStats              `json:"memory"`
+	Counters      map[string]any         `json:"proxy_counters,omitempty"`
+	Results       []Result               `json:"results"`
 }
 
 // memStats tracks the proxy's memory during the run. Cgroup working set is
@@ -184,6 +199,9 @@ func (r *Report) classCounts() map[string]int {
 }
 
 func (r *Report) write(dir string) error {
+	if r.Images {
+		r.ImageStats = imageStats(r.Results)
+	}
 	raw, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
@@ -196,15 +214,17 @@ func (r *Report) write(dir string) error {
 
 func (r *Report) markdown() string {
 	var b strings.Builder
-	title := "CNCF Helm charts through helm-charts-oci-proxy"
+	title := "Helm charts through helm-charts-oci-proxy"
 	if r.Label != "" {
 		title += ": " + r.Label
 	}
 	fmt.Fprintf(&b, "# %s\n\n", title)
 	fmt.Fprintf(&b, "- Proxy: `%s`, started %s, wall time %s\n", r.Proxy, r.StartedAt.Format(time.RFC3339), time.Duration(r.WallSeconds*float64(time.Second)).Round(time.Second))
-	fmt.Fprintf(&b, "- Discovery: Artifact Hub `%s`, %d packages, fetched %s (from cache: %v)\n", r.Discovery.Query, r.Discovery.Packages, r.Discovery.FetchedAt.Format(time.RFC3339), r.Discovery.Cached)
-	if r.Discovery.Warning != "" {
-		fmt.Fprintf(&b, "- Discovery warning: %s\n", r.Discovery.Warning)
+	for _, d := range r.Discovery {
+		fmt.Fprintf(&b, "- Set %s: `%s`, %d packages, fetched %s (from cache: %v)\n", d.Set, d.Query, d.Packages, d.FetchedAt.Format(time.RFC3339), d.Cached)
+		if d.Warning != "" {
+			fmt.Fprintf(&b, "- Set %s warning: %s\n", d.Set, d.Warning)
+		}
 	}
 	versions := "latest version per package"
 	if r.AllVersions {
@@ -226,6 +246,9 @@ func (r *Report) markdown() string {
 	if retried > 0 {
 		fmt.Fprintf(&b, "\n%d ok results passed only on the second attempt; their first failure is in results.json (`first_failure`).\n", retried)
 	}
+
+	r.imagesMarkdown(&b)
+	r.graduatedMarkdown(&b)
 
 	var noted []Result
 	for _, res := range r.Results {
@@ -303,6 +326,6 @@ func (m *memStats) summary() string {
 	return strings.Join(parts, ", ")
 }
 
-func cell(s string) string {
-	return strings.ReplaceAll(oneLine(s, 400), "|", "\\|")
-}
+func cell(s string) string { return mdEscape(oneLine(s, 400)) }
+
+func mdEscape(s string) string { return strings.ReplaceAll(s, "|", "\\|") }

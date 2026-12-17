@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,12 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +70,9 @@ type Result struct {
 	FirstFailure   string    `json:"first_failure,omitempty"`
 	Evidence       *Evidence `json:"evidence,omitempty"`
 	Seconds        float64   `json:"seconds"`
+	// Sets are the input sets (cncf, popular, graduated) that listed the chart.
+	Sets   []string     `json:"sets,omitempty"`
+	Images *ChartImages `json:"images,omitempty"`
 }
 
 type checker struct {
@@ -77,6 +85,10 @@ type checker struct {
 	timeout    time.Duration
 	retryDelay time.Duration
 	idx        *indexCache
+	// render runs `helm template` on every pulled chart and classifies its
+	// images against the mirrors.
+	render  bool
+	mirrors *mirrors
 }
 
 func newChecker(proxy *url.URL, c, upstream *http.Client, helm, work string, timeout, retryDelay time.Duration) *checker {
@@ -101,6 +113,9 @@ type upstream struct {
 	digest      string
 	size        int64
 	meta        *chart.Metadata
+	// file holds the upstream tarball on disk, to compare a rewritten chart
+	// with; kept off the heap, as a check can wait out a retry delay.
+	file string
 	// staleIndexDigest is set when index.yaml lists a digest the tarball does not have.
 	staleIndexDigest bool
 }
@@ -108,7 +123,7 @@ type upstream struct {
 // check has a named result so the deferred duration lands in the returned value.
 func (k *checker) check(j job) (r Result) {
 	start := time.Now()
-	r = Result{RepoURL: j.pkg.Repository.URL, Chart: j.pkg.Name, Version: j.version}
+	r = Result{RepoURL: j.pkg.Repository.URL, Chart: j.pkg.Name, Version: j.version, Sets: j.pkg.Sets}
 	defer func() { r.Seconds = time.Since(start).Seconds() }()
 
 	if !strings.HasPrefix(r.RepoURL, "https://") {
@@ -116,6 +131,7 @@ func (k *checker) check(j job) (r Result) {
 		return r
 	}
 	up, class, reason := k.upstreamCheck(j, false)
+	defer up.remove()
 	if up != nil {
 		r.Version = up.cv.Version
 		r.DownloadURL, r.UpstreamDigest, r.UpstreamSize, r.IndexDigest = up.downloadURL, up.digest, up.size, up.cv.Digest
@@ -147,6 +163,7 @@ func (k *checker) check(j job) (r Result) {
 	// A fresh index: the run-wide cached one would miss a version republished
 	// at a new URL, which the proxy already serves.
 	again, class, reason := k.upstreamCheck(j, true)
+	defer again.remove()
 	switch {
 	case class != "":
 		r.Class, r.Reason = classUpstream, "upstream failed on recheck: "+reason
@@ -166,7 +183,9 @@ func repoPath(repoURL string) string {
 	if err != nil {
 		return strings.TrimPrefix(repoURL, "https://")
 	}
-	return u.Host + strings.TrimSuffix(u.Path, "/")
+	// OCI repository names are lowercase; the host is case-insensitive, the
+	// path is not, so only the host is folded.
+	return strings.ToLower(u.Host) + strings.TrimSuffix(u.Path, "/")
 }
 
 func (k *checker) upstreamCheck(j job, freshIndex bool) (*upstream, string, string) {
@@ -217,6 +236,19 @@ func (k *checker) upstreamCheck(j job, freshIndex bool) (*upstream, string, stri
 		return up, classUpstream, "invalid chart archive: " + err.Error()
 	}
 	up.meta = ch.Metadata
+	f, err := os.CreateTemp(k.work, "upstream-*.tgz")
+	if err == nil {
+		_, err = f.Write(data)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		up.file = f.Name()
+	}
+	// A local I/O failure says nothing about the chart; classifying it would
+	// mislabel every chart after it.
+	if err != nil {
+		log.Fatalf("keeping the upstream tarball on disk: %v", err)
+	}
 	return up, "", ""
 }
 
@@ -227,7 +259,7 @@ func (k *checker) viaProxy(r *Result, up *upstream) (*Evidence, error) {
 	tag := strings.ReplaceAll(up.cv.Version, "+", "_")
 	base := k.proxy.String() + "/v2/" + name
 	// Digests describe this attempt only; a retry must not report the last one's.
-	r.ManifestDigest, r.LayerDigest = "", ""
+	r.ManifestDigest, r.LayerDigest, r.Images = "", "", nil
 
 	body, pe, err := k.proxyGet("manifest", base+"/manifests/"+tag, ocispec.MediaTypeImageManifest, 4<<20)
 	if err != nil {
@@ -257,6 +289,14 @@ func (k *checker) viaProxy(r *Result, up *upstream) (*Evidence, error) {
 	}
 	layer := m.Layers[0]
 	r.LayerDigest = layer.Digest.String()
+	if rewritesImages(m.Annotations) {
+		// A chart with rewritten images differs from the upstream tarball by
+		// design; the served bytes are checked against the manifest here and
+		// file by file against the upstream after the helm pull.
+		served := *up
+		served.digest, served.size = layer.Digest.String(), layer.Size
+		up = &served
+	}
 	if layer.Digest.String() != up.digest || layer.Size != up.size {
 		return pe.Evidence, fmt.Errorf("manifest layer %s (%d bytes), upstream tarball %s (%d bytes)", layer.Digest, layer.Size, up.digest, up.size)
 	}
@@ -287,7 +327,13 @@ func (k *checker) viaProxy(r *Result, up *upstream) (*Evidence, error) {
 	if ev, err := k.layer(base+"/blobs/"+layer.Digest.String(), up); err != nil {
 		return ev, err
 	}
-	return k.helmChecks(r.OCIRef, up)
+	return k.helmChecks(r, up, m.Annotations)
+}
+
+// rewritesImages reports a manifest that announces at least one rewritten image.
+func rewritesImages(annotations map[string]string) bool {
+	var entries []RewriteEntry
+	return json.Unmarshal([]byte(annotations[annotationRewritten]), &entries) == nil && len(entries) > 0
 }
 
 func (k *checker) proxyGet(step, u, accept string, limit int64) ([]byte, *proxyEvidenceRef, error) {
@@ -358,7 +404,8 @@ func (k *checker) layer(u string, up *upstream) (*Evidence, error) {
 	return nil, nil
 }
 
-func (k *checker) helmChecks(ref string, up *upstream) (*Evidence, error) {
+func (k *checker) helmChecks(r *Result, up *upstream, annotations map[string]string) (*Evidence, error) {
+	ref := r.OCIRef
 	dest, err := os.MkdirTemp(k.work, "pull-")
 	if err != nil {
 		return nil, err
@@ -381,6 +428,41 @@ func (k *checker) helmChecks(ref string, up *upstream) (*Evidence, error) {
 	if d := digestOf(data); d != up.digest {
 		ev.Detail = fmt.Sprintf("pulled %s %s, upstream %s", filepath.Base(files[0]), d, up.digest)
 		return ev, fmt.Errorf("helm pull: %s", ev.Detail)
+	}
+	rewritten := rewritesImages(annotations)
+	if rewritten {
+		upData, err := os.ReadFile(up.file)
+		if err != nil {
+			log.Fatalf("reading the upstream tarball kept on disk: %v", err)
+		}
+		if err := sameUnrewrittenFiles(upData, data); err != nil {
+			ev.Detail = err.Error()
+			return ev, fmt.Errorf("helm pull: rewritten chart differs from the upstream: %w", err)
+		}
+	}
+	if k.render {
+		// A render failure says something about the chart, not the proxy,
+		// so it is recorded and does not fail the check, unless only the
+		// rewritten chart fails to render.
+		if out, err := k.helmTemplate(files[0]); err != nil {
+			r.Images = &ChartImages{RenderError: err.Error(), RewriteInfo: hasRewriteInfo(annotations)}
+			if rewritten {
+				if _, uerr := k.helmTemplate(up.file); uerr == nil {
+					return &Evidence{Step: "helm-template", Detail: err.Error()}, fmt.Errorf("the rewritten chart does not render, the upstream does: %w", err)
+				}
+			}
+		} else {
+			r.Images = chartImages(out, annotations, k.mirrors)
+			if rewritten && len(k.mirrors.pairs) > 0 {
+				upOut, err := k.helmTemplate(up.file)
+				if err == nil {
+					err = r.Images.checkUpstream(upOut, k.mirrors)
+				}
+				if err != nil {
+					r.Images.UpstreamError = err.Error()
+				}
+			}
+		}
 	}
 
 	out, ev, err := k.helmRun("helm-show-chart", "show", "chart", ref, "--version", up.cv.Version)
@@ -584,4 +666,97 @@ func oneLine(s string, n int) string {
 		s = s[:n] + "..."
 	}
 	return s
+}
+
+// remove deletes the upstream tarball kept on disk.
+func (u *upstream) remove() {
+	if u != nil && u.file != "" {
+		os.Remove(u.file)
+	}
+}
+
+// rewritable reports whether image rewriting may change an archive entry: the
+// Chart.yaml or values.yaml of the chart's top directory or of a subchart
+// directory, <top>/[charts/<x>/]*, the directories the proxy rewrites.
+func rewritable(name string) bool {
+	parts := strings.Split(name, "/")
+	if len(parts) < 2 || len(parts)%2 != 0 {
+		return false
+	}
+	if base := parts[len(parts)-1]; base != "Chart.yaml" && base != "values.yaml" {
+		return false
+	}
+	for i := 1; i < len(parts)-1; i += 2 {
+		if parts[i] != "charts" {
+			return false
+		}
+	}
+	return true
+}
+
+// sameUnrewrittenFiles reports how a rewritten chart differs from the
+// upstream beyond what image rewriting may change: another entry list, a
+// changed entry other than a chart directory's Chart.yaml and values.yaml
+// files, or an entry whose type or link target changed.
+func sameUnrewrittenFiles(upstream, served []byte) error {
+	up, err := archiveEntries(upstream)
+	if err != nil {
+		return fmt.Errorf("upstream archive: %w", err)
+	}
+	got, err := archiveEntries(served)
+	if err != nil {
+		return fmt.Errorf("served archive: %w", err)
+	}
+	var diffs []string
+	for name, e := range up {
+		g, ok := got[name]
+		switch {
+		case !ok:
+			diffs = append(diffs, "missing "+name)
+		case e.typ != g.typ || e.link != g.link:
+			diffs = append(diffs, "changed "+name)
+		case (e.typ != tar.TypeReg || !rewritable(name)) && !bytes.Equal(e.data, g.data):
+			diffs = append(diffs, "changed "+name)
+		}
+	}
+	for name := range got {
+		if _, ok := up[name]; !ok {
+			diffs = append(diffs, "added "+name)
+		}
+	}
+	if len(diffs) > 0 {
+		sort.Strings(diffs)
+		return errors.New(strings.Join(diffs, ", "))
+	}
+	return nil
+}
+
+type archiveEntry struct {
+	typ  byte
+	link string
+	data []byte
+}
+
+// archiveEntries reads the entries of a gzipped tar by cleaned name.
+func archiveEntries(tgz []byte) (map[string]archiveEntry, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(tgz))
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(zr)
+	out := map[string]archiveEntry{}
+	for {
+		hd, err := tr.Next()
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		b, err := io.ReadAll(io.LimitReader(tr, maxBody+1))
+		if err != nil {
+			return nil, err
+		}
+		out[path.Clean(hd.Name)] = archiveEntry{typ: hd.Typeflag, link: hd.Linkname, data: b}
+	}
 }

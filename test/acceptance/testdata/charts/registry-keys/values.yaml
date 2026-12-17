@@ -1,0 +1,25 @@
+# cert-manager 1.21: the registry and namespace are top-level keys.
+imageRegistry: quay.io
+imageNamespace: jetstack
+image:
+  # registry: ""
+  name: cert-manager-controller
+  repository: ""
+
+# ingress-nginx 4.15: the controller takes its registry from global.image.registry.
+global:
+  image:
+    registry: registry.k8s.io
+controller:
+  image:
+    # registry: registry.k8s.io
+    image: ingress-nginx/controller
+    tag: "v1.15.1"
+
+# kyverno: the registry its policies mutate image references to, not an image of this chart.
+config:
+  enableDefaultRegistryMutation: true
+  defaultRegistry: docker.io
+
+# external-dns: the DNS ownership registry type.
+registry: txt

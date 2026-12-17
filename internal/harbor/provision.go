@@ -1,0 +1,233 @@
+package harbor
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
+)
+
+const (
+	// provisionTimeout bounds the API calls that create one proxy cache.
+	provisionTimeout = 30 * time.Second
+	// retryAfter spaces attempts for one host, so charts that keep naming a
+	// host Harbor refuses do not turn into a request per chart.
+	retryAfter = 5 * time.Minute
+	// provisionWorkers and provisionQueue bound the work in flight; a host
+	// that does not fit is tried again by a later chart.
+	provisionWorkers = 2
+	provisionQueue   = 64
+	// maxTracked bounds the hosts whose last attempt is remembered; the
+	// oldest is forgotten first.
+	maxTracked = 1024
+)
+
+// Registries Harbor can only proxy with per-account credentials.
+var (
+	ecrHost = regexp.MustCompile(`^[^.]+\.dkr\.ecr\.[^.]+\.amazonaws\.com(\.cn)?$`)
+	acrHost = regexp.MustCompile(`^[^.]+\.azurecr\.io$`)
+)
+
+// ParseHostPatterns parses AUTO_PROVISION_HOSTS: comma-separated host[:port]
+// patterns in path.Match syntax, such as quay.io,*.gcr.io.
+func ParseHostPatterns(s string) ([]string, error) {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "" {
+			continue
+		}
+		if _, err := path.Match(p, ""); err != nil || strings.ContainsAny(p, "/ ") {
+			return nil, fmt.Errorf("AUTO_PROVISION_HOSTS pattern %q is not a host pattern such as *.gcr.io", p)
+		}
+		name, full := normalizeHost(p)
+		if net.ParseIP(name) != nil && strings.Contains(name, ":") {
+			// Unescaped, the brackets of an IPv6 literal are a character class.
+			full = strings.NewReplacer("[", `\[`, "]", `\]`).Replace(full)
+		}
+		out = append(out, full)
+	}
+	return out, nil
+}
+
+// normalizeHost lowercases host[:port] and drops the trailing dots of a fully
+// qualified name, which resolves like the name without them. It returns the
+// name without port and IPv6 brackets, and the normalized host[:port]. Other
+// brackets are kept: in a pattern they are a path.Match character class.
+func normalizeHost(host string) (name, full string) {
+	h := strings.ToLower(host)
+	name, port := h, ""
+	if hn, p, err := net.SplitHostPort(h); err == nil {
+		name, port = hn, p
+	}
+	if ip := strings.TrimSuffix(strings.TrimPrefix(name, "["), "]"); net.ParseIP(ip) != nil {
+		name = ip
+	}
+	name = strings.TrimRight(name, ".")
+	switch {
+	case port != "":
+		full = net.JoinHostPort(name, port)
+	case strings.Contains(name, ":"):
+		full = "[" + name + "]"
+	default:
+		full = name
+	}
+	return name, full
+}
+
+// ProvisionConfig limits which upstream hosts get a proxy cache.
+type ProvisionConfig struct {
+	// Allow are host patterns (ParseHostPatterns); a host must match one.
+	Allow []string
+	// AllowPrivate permits IP addresses and single-label hosts, which are
+	// refused by default because a chart could make Harbor connect to
+	// internal services.
+	AllowPrivate bool
+}
+
+// refusal says why a host gets no proxy cache, or "".
+func (c ProvisionConfig) refusal(host string) string {
+	name, h := normalizeHost(host)
+	if !c.AllowPrivate {
+		switch {
+		case net.ParseIP(name) != nil:
+			return "an IP address; set ALLOW_PRIVATE_NETWORKS=true to permit it"
+		case !strings.Contains(name, "."), name == "localhost", privateSuffix(name), numericTLD(name):
+			return "not a public host name; set ALLOW_PRIVATE_NETWORKS=true to permit it"
+		}
+	}
+	allowed := false
+	for _, p := range c.Allow {
+		if ok, _ := path.Match(p, h); ok {
+			allowed = true
+			break
+		}
+	}
+	switch {
+	case !allowed:
+		return "not matched by AUTO_PROVISION_HOSTS"
+	case ecrHost.MatchString(name):
+		return "Amazon ECR needs per-account credentials"
+	case acrHost.MatchString(name):
+		return "Azure Container Registry needs per-account credentials"
+	}
+	return ""
+}
+
+// privateSuffixes are domains that never resolve on the public internet but
+// commonly do inside a cluster or a LAN. Harbor resolves the host, not this
+// proxy, so a public name that resolves to a private address is left to the
+// AUTO_PROVISION_HOSTS allowlist.
+var privateSuffixes = []string{".localhost", ".local", ".internal", ".svc", ".lan", ".home.arpa", ".localdomain"}
+
+func privateSuffix(name string) bool {
+	for _, s := range privateSuffixes {
+		if strings.HasSuffix(name, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// numericTLD catches IPv4 shorthands such as 127.1 or 0x7f.1, which
+// net.ParseIP rejects but some resolvers accept. No TLD is numeric.
+func numericTLD(name string) bool {
+	tld := name[strings.LastIndex(name, ".")+1:]
+	return tld != "" && strings.Trim(tld, "0123456789") == ""
+}
+
+// Provisioner creates a Harbor proxy cache for every allowed upstream host
+// that has no mapping. It runs in the background and never delays a chart.
+type Provisioner struct {
+	c     *Client
+	src   *Source
+	cfg   ProvisionConfig
+	log   Logger
+	queue chan string
+
+	mu       sync.Mutex
+	attempts map[string]time.Time
+}
+
+// NewProvisioner starts the workers, which stop with ctx. src, when set, is
+// read again after a project was created.
+func NewProvisioner(ctx context.Context, c *Client, src *Source, cfg ProvisionConfig, log Logger) *Provisioner {
+	p := &Provisioner{c: c, src: src, cfg: cfg, log: log, queue: make(chan string, provisionQueue), attempts: map[string]time.Time{}}
+	for range provisionWorkers {
+		go p.work(ctx)
+	}
+	return p
+}
+
+// Provision queues the hosts of references that were unmapped because no
+// mapping exists. It never blocks.
+func (p *Provisioner) Provision(unmapped []images.Unmapped) {
+	for _, u := range unmapped {
+		if u.Reason != images.ReasonNoMapping || u.Host == "" || !p.due(u.Host) {
+			continue
+		}
+		if reason := p.cfg.refusal(u.Host); reason != "" {
+			p.log.Printf("not creating a Harbor proxy cache for %s: %s", u.Host, reason)
+			continue
+		}
+		select {
+		case p.queue <- u.Host:
+		default:
+			p.forget(u.Host)
+		}
+	}
+}
+
+// due records an attempt for host unless one was made within retryAfter.
+func (p *Provisioner) due(host string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if last, ok := p.attempts[host]; ok && now.Sub(last) < retryAfter {
+		return false
+	}
+	if len(p.attempts) >= maxTracked {
+		oldest, at := "", now
+		for h, t := range p.attempts {
+			if t.Before(at) {
+				oldest, at = h, t
+			}
+		}
+		delete(p.attempts, oldest)
+	}
+	p.attempts[host] = now
+	return true
+}
+
+func (p *Provisioner) forget(host string) {
+	p.mu.Lock()
+	delete(p.attempts, host)
+	p.mu.Unlock()
+}
+
+func (p *Provisioner) work(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case host := <-p.queue:
+			cctx, cancel := context.WithTimeout(ctx, provisionTimeout)
+			err := p.c.EnsureProxyCache(cctx, host)
+			cancel()
+			if err != nil {
+				p.log.Printf("warning: creating the Harbor proxy cache proxy-%s for %s failed: %v", Slug(host), host, err)
+				continue
+			}
+			p.log.Printf("Harbor proxy cache proxy-%s for %s is in place", Slug(host), host)
+			if p.src != nil {
+				p.src.Invalidate()
+			}
+		}
+	}
+}
