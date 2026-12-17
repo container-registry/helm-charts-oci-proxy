@@ -206,8 +206,9 @@ func (s *scanner) walk(n *yaml.Node, key, p string) {
 		isImage := s.image(fields, key, p)
 		s.references(n, fields, key, isImage)
 		if key == "global" {
-			// Istio nests its global values under another key.
-			if s.registryOnly(fields["hub"]) {
+			// Istio nests its global values under another key. Helm passes
+			// only the top-level global to subcharts.
+			if s.registryOnly(fields["hub"]) && p == "global" {
 				s.layout.GlobalRegistry = true
 			}
 		}

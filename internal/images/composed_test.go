@@ -60,7 +60,10 @@ func TestRewriteValues_LayoutChartAndGlobalRegistry(t *testing.T) {
 		{in: "imageRegistry: quay.io\n", chart: true},
 		{in: "global:\n  imageRegistry: quay.io\n", chart: true, globals: true},
 		{in: "global:\n  image:\n    registry: \"{{ .Values.x }}\"\n", chart: true, globals: true},
-		{in: "x:\n  global:\n    hub: docker.io/istio\n", chart: true, globals: true},
+		{in: "global:\n  hub: docker.io/istio\n", chart: true, globals: true},
+		// Helm passes only the top-level global to subcharts; a nested one
+		// is istio's own defaults or a subchart's global.
+		{in: "x:\n  global:\n    hub: docker.io/istio\n", chart: true},
 		{in: "image:\n  repository: nginx\n"},
 	} {
 		_, _, layout, err := RewriteValues(t.Context(), []byte(tc.in), "c", Options{Mapping: testMapping})

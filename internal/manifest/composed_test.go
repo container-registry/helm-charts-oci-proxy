@@ -131,6 +131,17 @@ func TestImages_RegistryFromAnotherChart(t *testing.T) {
 			},
 		},
 		{
+			name: "a global under another key of the parent does not reach a sibling subchart",
+			files: [][2]string{
+				{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
+				{"demo/values.yaml", "mid:\n  global:\n    hub: docker.io/istio\n"},
+				{"demo/charts/web/Chart.yaml", "apiVersion: v2\nname: web\nversion: 0.1.0\n"},
+				{"demo/charts/web/values.yaml", "image:\n  repository: nginx\n  tag: \"1\"\n"},
+				{"demo/charts/web/templates/pod.yaml", optionalRegistry},
+			},
+			rendered: []string{"harbor.example.com/dockerhub-proxy/library/nginx:1"},
+		},
+		{
 			name: "a subchart without a registry key takes the parent's rewrite",
 			files: [][2]string{
 				{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
