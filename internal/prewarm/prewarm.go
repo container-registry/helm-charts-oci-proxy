@@ -217,8 +217,20 @@ func (p *Prewarmer) warmRef(ctx context.Context, puller *remote.Puller, ref name
 	if err != nil {
 		return err
 	}
+	return p.warmDesc(ctx, puller, ref.Context(), desc, map[string]bool{}, 0)
+}
+
+// maxIndexDepth bounds nested image indexes, which the OCI spec allows.
+const maxIndexDepth = 4
+
+// warmDesc warms the platform manifests of an index, also inside nested
+// indexes, and the blobs of an image manifest.
+func (p *Prewarmer) warmDesc(ctx context.Context, puller *remote.Puller, repo name.Repository, desc *remote.Descriptor, seen map[string]bool, depth int) error {
 	if !desc.MediaType.IsIndex() {
-		return p.blobs(ctx, puller, ref.Context(), desc)
+		return p.blobs(ctx, puller, repo, desc)
+	}
+	if depth >= maxIndexDepth {
+		return fmt.Errorf("image indexes nested deeper than %d", maxIndexDepth)
 	}
 	idx, err := v1.ParseIndexManifest(bytes.NewReader(desc.Manifest))
 	if err != nil {
@@ -226,12 +238,13 @@ func (p *Prewarmer) warmRef(ctx context.Context, puller *remote.Puller, ref name
 	}
 	var errs []error
 	for _, m := range idx.Manifests {
-		if !m.MediaType.IsImage() {
+		if !m.MediaType.IsImage() && !m.MediaType.IsIndex() || seen[m.Digest.String()] {
 			continue
 		}
-		child, err := puller.Get(ctx, ref.Context().Digest(m.Digest.String()))
+		seen[m.Digest.String()] = true
+		child, err := puller.Get(ctx, repo.Digest(m.Digest.String()))
 		if err == nil {
-			err = p.blobs(ctx, puller, ref.Context(), child)
+			err = p.warmDesc(ctx, puller, repo, child, seen, depth+1)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("platform %s: %w", m.Digest, err))

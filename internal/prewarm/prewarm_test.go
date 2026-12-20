@@ -457,3 +457,25 @@ func TestPrewarmSkipsPartialReferences(t *testing.T) {
 		t.Errorf("queued the partial reference %+v", r)
 	}
 }
+
+func TestPrewarmNestedIndex(t *testing.T) {
+	reg, host := newTestRegistry(t)
+	img, _ := random.Image(64, 1)
+	imgDigest, _ := img.Digest()
+	layers, _ := img.Layers()
+	layer, _ := layers[0].Digest()
+	inner := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), mutate.IndexAddendum{Add: img})
+	innerDigest, _ := inner.Digest()
+	outer := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), mutate.IndexAddendum{Add: inner})
+	r, _ := name.ParseReference(host + "/proxy/app:v1")
+	if err := remote.WriteIndex(r, outer); err != nil {
+		t.Fatal(err)
+	}
+	reg.reset()
+	p := New(t.Context(), Config{Concurrency: 1, Blobs: true, Log: log.New(io.Discard, "", 0)})
+	p.Enqueue([]images.Rewritten{{From: "quay.io/app:v1", To: host + "/proxy/app:v1"}})
+	waitFor(t, "the image of the inner index", func() bool {
+		return contains(reg.requests(), "GET /v2/proxy/app/manifests/"+innerDigest.String(),
+			"GET /v2/proxy/app/manifests/"+imgDigest.String(), "GET /v2/proxy/app/blobs/"+layer.String())
+	})
+}
