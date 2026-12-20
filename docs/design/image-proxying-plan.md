@@ -430,6 +430,41 @@ Evidence on the default of `REWRITE_IMPLICIT_REGISTRY` (Decision 3 asked for no 
 there are now 0 doubled registries and 0 wrong references over the 185 rendered charts, rewrite coverage is 21.4
 points higher, and no chart is worse than with `false`. The default stays `false` until it is changed by decision.
 
+## Memory check (2026-12-20)
+
+`hack/replay` is the load rig of the blob-store OOM analysis (`hack/README.md`): it replays registry requests from an
+ingress-nginx access log open loop at their original timing against a proxy in a 1 GiB container, with the chart
+repositories replaced by `hack/upstream-mirror`, and samples the cgroup and the `DIAG_ADDR` expvars every 200 ms.
+No production log was at hand, so the log was synthesized as a Harbor proxy-cache sweep over the bulk chart set:
+197 charts of the popular and graduated sets, `tags/list` and then the manifest of each of the 20 most recent
+versions per chart (3354 versions), 8 sweepers in parallel over 11.5 minutes, plus a blob GET 1 s after 10% of the
+manifests (317), 3885 requests in all. The mirror (63 hosts, 3370 chart archives, 286 MB) serves with 20 ms latency.
+The proxy ran as in production (deploy/prod/helmrelease.yaml): `--memory=1g`, `GOMEMLIMIT=700MiB`, 4 CPUs, no
+pre-warm. Images on means `REWRITE_IMAGES=true` with `IMAGE_MIRRORS` for docker.io, quay.io, ghcr.io and
+registry.k8s.io, `REWRITE_IMPLICIT_REGISTRY` at its default.
+
+| Run | cgroup peak (memory.peak) | Go heap in use, peak / median | GC cycles | GC pause total | Allocated |
+|---|---|---|---|---|---|
+| images off | 227 MiB | 151 / 75 MiB | 160 | 1.8 s | 5.8 GB |
+| images on, af37492 | 278 MiB | 135 / 80 MiB | 534 | 127 ms | 19.7 GB |
+| images on, one copy buffer per archive | 221 MiB | 128 / 79 MiB | 373 | 94 ms | 13.9 GB |
+
+No request was dropped or timed out (200 for 3852 of 3885 with images off and 3867 with them on, the rest 404 and
+one 502), none was OOM-killed, and memory did not grow over the run: the peaks of the three thirds of the run are
+207, 227 and 226 MiB cgroup (heap 151, 131, 135 MiB) with images off and 209, 212 and 221 MiB (heap 98, 122,
+128 MiB) with them on and the fix. A first images-on run was discarded because the host slept during it. The heap peak in all runs is index parsing (`ParseIndex`,
+44 MiB of the 56 MiB live at the images-on peak), not image code. Rewriting does not retain memory; it allocates:
+3354 preparations rewrote 8802 references. 6 GB of the 19.7 GB were `io.Copy` allocating a 32 KiB buffer for every
+tar entry of every archive copied on a preparation or blob GET; `copyArchive` now uses one buffer per archive, which
+cut allocations by 30% and GC cycles by 30%. The remaining difference to images off is the YAML node trees of the
+values files and gzip recompression of every rewritten archive.
+
+Against the limits: both settings stay far below the 1 GiB production limit and below `GOMEMLIMIT=700MiB`, so the
+soft limit never drove GC. The chart's default `resources` set no limit (request 128 Mi); its commented example limit
+of 256 Mi sits above the peaks of the off run and the fixed on run, but with little headroom. Docker Desktop backs
+the heap with transparent huge pages (`anon_thp` 26 to 86 MiB of the cgroup at the end of the runs; production nodes
+use `madvise`), so the cgroup numbers overstate production memory; the heap numbers do not.
+
 ## Review log
 
 - Corrected "go-containerregistry is already a dependency": it is not in go.mod or go.sum; marked
