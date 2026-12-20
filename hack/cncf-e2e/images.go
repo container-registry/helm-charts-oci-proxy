@@ -299,7 +299,9 @@ func (ci *ChartImages) classify(im *RenderedImage, targets []string, m *mirrors)
 
 // checkUpstream reclassifies rewritten images that, with the mirror target
 // replaced by its registry, are not rendered by the upstream chart: the
-// rewrite changed more than the registry.
+// rewrite changed more than the registry. A doubled-registry image that
+// starts with a target and is, with the target replaced, an upstream image is
+// rewritten: its namespace has a dot, as in gcr.io/google.com/proj/tool.
 func (ci *ChartImages) checkUpstream(upstream []byte, m *mirrors) error {
 	up, err := extractImages(upstream)
 	if err != nil {
@@ -311,11 +313,13 @@ func (ci *ChartImages) checkUpstream(upstream []byte, m *mirrors) error {
 	}
 	for i := range ci.Images {
 		im := &ci.Images[i]
-		if im.Class != imgRewritten {
-			continue
-		}
-		if origs := m.originals(im.Ref); len(origs) > 0 && !slices.ContainsFunc(origs, func(o string) bool { return refs[o] }) {
+		origs := m.originals(im.Ref)
+		upstream := slices.ContainsFunc(origs, func(o string) bool { return refs[o] })
+		switch {
+		case im.Class == imgRewritten && len(origs) > 0 && !upstream:
 			im.Class = imgWrongReference
+		case im.Class == imgDoubled && upstream:
+			im.Class = imgRewritten
 		}
 	}
 	return nil
@@ -368,7 +372,19 @@ func doubledRegistry(ref string, targets []string) bool {
 	if host == "" {
 		return false
 	}
-	parts := strings.Split(repoPart(rest), "/")
+	path := repoPart(rest)
+	// The target's own path may name a registry, as in
+	// mirror.example.com/quay.io; only what follows it is the image's.
+	longest := ""
+	for _, t := range targets {
+		if t = strings.TrimSuffix(t, "/"); hasPathPrefix(ref, t) && len(t) > len(longest) {
+			longest = t
+		}
+	}
+	if _, tp, ok := strings.Cut(longest, "/"); ok {
+		path = strings.TrimPrefix(strings.TrimPrefix(path, tp), "/")
+	}
+	parts := strings.Split(path, "/")
 	for _, p := range parts {
 		if p == host || knownRegistries[p] || strings.HasSuffix(p, ".gcr.io") || strings.HasSuffix(p, ".pkg.dev") {
 			return true

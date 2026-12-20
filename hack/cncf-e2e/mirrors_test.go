@@ -211,6 +211,36 @@ func TestCheckUpstream_OverlappingTargets(t *testing.T) {
 	}
 }
 
+// A target path named after its registry, or a repository namespace with a
+// dot such as gcr.io/google.com/..., is no doubled registry when the upstream
+// chart renders the same reference.
+func TestCheckUpstream_RegistryNamesInsideTheTargetOrNamespace(t *testing.T) {
+	m, err := parseMirrors("quay.io=mirror.example.com/quay.io,gcr.io=mirror.example.com/gcr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := []byte("kind: Pod\nspec:\n  containers:\n  - image: mirror.example.com/quay.io/jetstack/controller:v1\n" +
+		"  - image: mirror.example.com/gcr/google.com/proj/tool:1\n  - image: mirror.example.com/gcr/ghcr.io/x/y:1\n")
+	upstream := []byte("kind: Pod\nspec:\n  containers:\n  - image: quay.io/jetstack/controller:v1\n" +
+		"  - image: gcr.io/google.com/proj/tool:1\n  - image: ghcr.io/x/y:1\n")
+	ci := chartImages(rendered, map[string]string{annotationRewritten: `[]`}, m)
+	if err := ci.checkUpstream(upstream, m); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, im := range ci.Images {
+		got[im.Ref] = im.Class
+	}
+	want := map[string]string{
+		"mirror.example.com/quay.io/jetstack/controller:v1": imgRewritten,
+		"mirror.example.com/gcr/google.com/proj/tool:1":     imgRewritten,
+		"mirror.example.com/gcr/ghcr.io/x/y:1":              imgDoubled,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("classes %v, want %v", got, want)
+	}
+}
+
 func TestParseTarget(t *testing.T) {
 	for v, ok := range map[string]bool{"mirror.example.com/q/": true, "localhost:5000": true, "mirror": false, "mirror/cache": false, "https://m.example.com": false, "": false} {
 		if _, err := parseTarget(v); (err == nil) != ok {
