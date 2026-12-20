@@ -186,7 +186,7 @@ type annotationCheck struct{ dir, before, after string }
 
 // valuesOf returns the values findings that decide what chart directory dir
 // renders: its own, and those of its parents under the keys Helm passes to
-// it, which override its values.
+// it, which override its values, and under global.
 func (r *rewriteResult) valuesOf(dir string) []images.Finding {
 	prefixes := map[string][]string{dir: {""}}
 	for d := dir; ; {
@@ -203,6 +203,8 @@ func (r *rewriteResult) valuesOf(dir string) []images.Finding {
 				prefixes[parent] = append(prefixes[parent], k+"."+p)
 			}
 		}
+		// Helm passes a parent's global values to every subchart.
+		prefixes[parent] = append(prefixes[parent], "global.")
 		d = parent
 	}
 	var out []images.Finding

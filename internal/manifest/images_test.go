@@ -588,6 +588,8 @@ func TestImages_AnnotationIsCheckedAgainstItsChartsValues(t *testing.T) {
 	}{
 		{"the parent's own image", "image: quay.io/org/x:1\n", true},
 		{"the parent overrides the subchart's image", "sub:\n  image: quay.io/org/x:1\n", false},
+		// Helm passes the parent's global values to every subchart.
+		{"the parent's global image", "global:\n  image:\n    repository: quay.io/org/x\n    tag: \"1\"\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tgz := tarballOf(t, [][2]string{
