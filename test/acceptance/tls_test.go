@@ -182,6 +182,8 @@ func pipe(src net.Conn, buf *bufio.ReadWriter, dst net.Conn) {
 
 // upstreamClient is how the test itself reaches the upstream hosts: through
 // the same CONNECT proxy and with the same trust as the proxy under test.
+// Keep-alives are off: closing the CONNECT proxy does not close the tunnels
+// it hijacked, so idle connections would pile up over the scenarios.
 func (w *world) upstreamClient() *http.Client {
 	proxyURL, _ := url.Parse(w.connect.URL())
 	pool := suite.ca.pool
@@ -194,8 +196,9 @@ func (w *world) upstreamClient() *http.Client {
 	return &http.Client{
 		Timeout: 60 * time.Second,
 		Transport: &http.Transport{
-			Proxy:           http.ProxyURL(proxyURL),
-			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+			Proxy:             http.ProxyURL(proxyURL),
+			TLSClientConfig:   &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+			DisableKeepAlives: true,
 		},
 	}
 }
