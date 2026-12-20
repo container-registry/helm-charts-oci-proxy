@@ -1,0 +1,9 @@
+apiVersion: v2
+name: annotated
+version: 0.1.0
+appVersion: 1.27.3
+description: A chart with an artifacthub.io/images annotation.
+annotations:
+  artifacthub.io/images: |
+    - name: nginx
+      image: docker.io/bitnami/nginx:1.27.3-debian-12-r0

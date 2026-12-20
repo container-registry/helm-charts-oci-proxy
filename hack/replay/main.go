@@ -153,6 +153,9 @@ type vars struct {
 	ChartsPrepared int64 `json:"charts_prepared"`
 	ChartAttempts  int64 `json:"chart_prepare_attempts"`
 	IndexParses    int64 `json:"index_parses"`
+	ImagesRewrite  int64 `json:"images_rewritten"`
+	ImagesUnmapped int64 `json:"images_unmapped"`
+	ImageFailures  int64 `json:"image_rewrite_failures"`
 }
 
 // sample writes a CSV row at most every 200ms. The docker exec and expvar
@@ -167,7 +170,7 @@ func sample(diag, target, out string, inflight *atomic.Int64, stop <-chan struct
 		log.Fatal(err)
 	}
 	defer f.Close()
-	fmt.Fprintln(f, "t,mem_mib,heap_inuse_mib,heap_sys_mib,num_gc,blob_store_mib,blobs,charts_prepared,chart_prepare_attempts,index_parses,inflight")
+	fmt.Fprintln(f, "t,mem_mib,heap_inuse_mib,heap_sys_mib,num_gc,blob_store_mib,blobs,charts_prepared,chart_prepare_attempts,index_parses,images_rewritten,images_unmapped,image_rewrite_failures,inflight")
 	c := &http.Client{Timeout: 10 * time.Second}
 	start := time.Now()
 	var peak uint64
@@ -191,9 +194,10 @@ func sample(diag, target, out string, inflight *atomic.Int64, stop <-chan struct
 			continue
 		}
 		const mib = 1 << 20
-		fmt.Fprintf(f, "%.1f,%.0f,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", t, mem,
+		fmt.Fprintf(f, "%.1f,%.0f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", t, mem,
 			v.MemStats.HeapInuse/mib, v.MemStats.HeapSys/mib, v.MemStats.NumGC,
-			v.BlobStoreBytes/mib, v.BlobStoreBlobs, v.ChartsPrepared, v.ChartAttempts, v.IndexParses, inflight.Load())
+			v.BlobStoreBytes/mib, v.BlobStoreBlobs, v.ChartsPrepared, v.ChartAttempts, v.IndexParses,
+			v.ImagesRewrite, v.ImagesUnmapped, v.ImageFailures, inflight.Load())
 		if v.MemStats.HeapInuse > peak+50*mib {
 			peak = v.MemStats.HeapInuse
 			save(c, diag+"/debug/pprof/heap", filepath.Join(out, "heap-peak.pb.gz"))

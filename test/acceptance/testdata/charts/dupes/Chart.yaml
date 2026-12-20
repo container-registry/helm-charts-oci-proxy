@@ -1,0 +1,4 @@
+apiVersion: v2
+name: dupes
+version: 0.1.0
+description: The same image referenced twice, for pre-warm deduplication.

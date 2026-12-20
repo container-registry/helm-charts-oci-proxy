@@ -148,10 +148,11 @@ func (m *Manifests) prepareChart(ctx context.Context, repo string, reference str
 	// named it with the leading "v" added or removed is aliased to it.
 	if reference != "" && reference != chartVer.Version && toggleV(reference) == chartVer.Version {
 		repoKey := path + "/" + chartVer.Name
-		if m.writeAlias(repoKey, chartVer.Version, reference) {
+		if m.writeAlias(repoKey, chartVer.Version, reference, true) {
 			return nil
 		}
-		defer m.writeAlias(repoKey, chartVer.Version, reference)
+		// The record stored below may expire before this runs.
+		defer m.writeAlias(repoKey, chartVer.Version, reference, false)
 	}
 	reference = chartVer.Version
 
@@ -168,11 +169,7 @@ func (m *Manifests) prepareChart(ctx context.Context, repo string, reference str
 			Message: fmt.Sprintf("chart %s version %s is published only as OCI artifact %s; pull it from there", chartVer.Name, chartVer.Version, chartVer.URLs[0]),
 		}
 	}
-	rewriteHost := ""
-	if m.config.RewriteDependencies {
-		rewriteHost = m.config.ProxyHost
-	}
-	return m.prepareStreamed(ctx, repo, chartVer, u.String(), reference, rewriteHost)
+	return m.prepareStreamed(ctx, repo, chartVer, u.String(), reference, m.rewritePlan(ctx))
 }
 
 func (m *Manifests) GetIndex(repoURLPath string) (*repo.IndexFile, error) {

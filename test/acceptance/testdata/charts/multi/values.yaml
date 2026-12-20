@@ -1,0 +1,8 @@
+dockerhub:
+  image: docker.io/library/redis:7
+ghcr:
+  image: ghcr.io/x/y:1
+gcr:
+  image: gcr.io/x/z:1
+other:
+  image: registry.example.com:5000/x/w:1

@@ -1,0 +1,25 @@
+annotations:
+  category: Database
+  images: |
+    - name: kubectl
+      image: docker.io/bitnami/kubectl:1.32.0-debian-12-r0
+    - name: os-shell
+      image: docker.io/bitnami/os-shell:12-debian-12-r34
+    - name: redis-exporter
+      image: docker.io/bitnami/redis-exporter:1.67.0-debian-12-r0
+    - name: valkey
+      image: docker.io/bitnami/valkey:8.0.2-debian-12-r0
+    - name: valkey-sentinel
+      image: docker.io/bitnami/valkey-sentinel:8.0.2-debian-12-r0
+  licenses: Apache-2.0
+apiVersion: v2
+appVersion: 8.0.2
+dependencies:
+- name: common
+  repository: oci://registry-1.docker.io/bitnamicharts
+  tags:
+  - bitnami-common
+  version: 2.x.x
+description: Fixture modelled on Bitnami valkey 2.2.3 with the common.errors.insecureImages guard.
+name: valkey
+version: 2.2.3

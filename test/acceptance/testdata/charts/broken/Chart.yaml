@@ -1,0 +1,4 @@
+apiVersion: v2
+name: broken
+version: 0.1.0
+description: values.yaml is not valid YAML, so image discovery fails.
