@@ -146,11 +146,10 @@ type scanner struct {
 }
 
 // parentKey is a mapping and the key a node is the value of; a nil mapping
-// with sequence false is the document root.
+// is the document root.
 type parentKey struct {
-	mapping  *yaml.Node
-	key      string
-	sequence bool
+	mapping *yaml.Node
+	key     string
 }
 
 type implicitRewrite struct {
@@ -175,13 +174,9 @@ func (s *scanner) keyPaths(n *yaml.Node) []string {
 	s.paths[n] = nil
 	var out []string
 	for _, pk := range s.parents[n] {
-		var from []string
-		switch {
-		case pk.sequence:
-			continue
-		case pk.mapping == nil:
-			from = []string{""}
-		default:
+		from := []string{""}
+		if pk.mapping != nil {
+			from = nil
 			for _, q := range s.keyPaths(pk.mapping) {
 				from = append(from, childPath(q, pk.key))
 			}
@@ -229,8 +224,9 @@ func (s *scanner) walk(n *yaml.Node, key string, parent *yaml.Node) {
 	if n == nil || s.err != nil {
 		return
 	}
-	if n.Kind != yaml.DocumentNode && len(s.parents[n]) < maxPaths {
-		s.parents[n] = append(s.parents[n], parentKey{mapping: parent, key: key, sequence: sequence})
+	// A sequence item has no key path.
+	if n.Kind != yaml.DocumentNode && !sequence && len(s.parents[n]) < maxPaths {
+		s.parents[n] = append(s.parents[n], parentKey{mapping: parent, key: key})
 	}
 	if s.visited[n] {
 		return
@@ -522,6 +518,8 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Nod
 // ingress-nginx renders global.image.registry/ingress-nginx/controller, and a
 // docker.io target inserted there would double the registry.
 func (s *scanner) finish() {
+	// Lookups during the walk cached paths before every alias was read.
+	clear(s.paths)
 	for i, n := range s.nodes {
 		s.findings[i].Paths = s.keyPaths(n)
 	}

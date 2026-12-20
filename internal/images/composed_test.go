@@ -153,3 +153,33 @@ func containsLine(s, line string) bool {
 	}
 	return false
 }
+
+func TestRewriteValues_KeyPathsSurviveSequenceAliasesAndEarlyLookups(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("defaults: &img\n  repository: nginx\n  tag: \"1\"\nlist:\n")
+	for range maxPaths {
+		b.WriteString("  - *img\n")
+	}
+	b.WriteString("web:\n  image: *img\n")
+	opt := Options{Mapping: testMapping, Implicit: true, Composed: map[string]bool{ComposedKey("c", "web.image"): true}}
+	splices, findings, _, err := RewriteValues(t.Context(), []byte(b.String()), "c", opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(splices) != 0 {
+		t.Errorf("sequence aliases crowded out web.image: %+v", findings)
+	}
+
+	// The global check looks up the key paths of global during the walk,
+	// before the alias that also places it under web is read.
+	in := "global: &g\n  hub: docker.io/istio\n  image:\n    repository: nginx\n    tag: \"1\"\nweb:\n  global: *g\n"
+	_, findings, _, err = RewriteValues(t.Context(), []byte(in), "c", Options{Mapping: testMapping})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		if f.Base == "nginx" && !slices.Contains(f.Paths, "web.global.image") {
+			t.Errorf("paths %q lack web.global.image", f.Paths)
+		}
+	}
+}
