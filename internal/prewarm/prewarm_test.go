@@ -479,3 +479,46 @@ func TestPrewarmNestedIndex(t *testing.T) {
 			"GET /v2/proxy/app/manifests/"+imgDigest.String(), "GET /v2/proxy/app/blobs/"+layer.String())
 	})
 }
+
+func TestPrewarmNestedIndexDepthAndSharedChildren(t *testing.T) {
+	reg, host := newTestRegistry(t)
+	img, _ := random.Image(64, 1)
+	imgDigest, _ := img.Digest()
+	shared := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), mutate.IndexAddendum{Add: img})
+	sharedDigest, _ := shared.Digest()
+	twice := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+		mutate.IndexAddendum{Add: shared, Descriptor: v1.Descriptor{Annotations: map[string]string{"n": "1"}}},
+		mutate.IndexAddendum{Add: shared, Descriptor: v1.Descriptor{Annotations: map[string]string{"n": "2"}}})
+	deep := shared
+	for range maxIndexDepth {
+		deep = mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), mutate.IndexAddendum{Add: deep})
+	}
+	for tag, idx := range map[string]v1.ImageIndex{"twice": twice, "deep": deep} {
+		r, _ := name.ParseReference(host + "/proxy/app:" + tag)
+		if err := remote.WriteIndex(r, idx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg.reset()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := New(ctx, Config{Concurrency: 1, Log: log.New(io.Discard, "", 0)})
+	puller, _ := remote.NewPuller()
+	r, _ := name.ParseReference(host + "/proxy/app:twice")
+	if err := p.warmRef(ctx, puller, r); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, req := range reg.requests() {
+		if req == "GET /v2/proxy/app/manifests/"+sharedDigest.String() {
+			n++
+		}
+	}
+	if n != 1 || !contains(reg.requests(), "GET /v2/proxy/app/manifests/"+imgDigest.String()) {
+		t.Errorf("shared child index requested %d times, want 1; requests %v", n, reg.requests())
+	}
+	r, _ = name.ParseReference(host + "/proxy/app:deep")
+	if err := p.warmRef(ctx, puller, r); err == nil || !strings.Contains(err.Error(), "nested deeper") {
+		t.Errorf("index nested %d levels: %v, want a depth error", maxIndexDepth+1, err)
+	}
+}
