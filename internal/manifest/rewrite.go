@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"path"
 	"runtime/debug"
-	"slices"
 	"strings"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
@@ -56,7 +55,7 @@ type rewriteResult struct {
 	// values are the findings of values.yaml files, and annotations the
 	// images annotation of every Chart.yaml as published and as rewritten.
 	values      []images.Finding
-	annotations [][2]string
+	annotations []annotationCheck
 	// layouts are what each chart directory tells about its image
 	// registries, see composedRegistries.
 	layouts map[string]*chartLayout
@@ -241,9 +240,22 @@ func copyArchive(dst io.Writer, src io.Reader, edit entryEditor) error {
 // rewrite would have changed as dropped.
 func (r rewriteResult) checkAnnotations() error {
 	var conflicts []string
+	seen := map[string]bool{}
+	work := 0
 	for _, a := range r.annotations {
-		for _, c := range images.AnnotationConflicts(r.values, a[0], a[1]) {
-			if !slices.Contains(conflicts, c) {
+		values := r.valuesOf(a.dir)
+		// Each finding is searched for in both texts; an untrusted chart
+		// could otherwise make this quadratic in its size.
+		work += len(values) * (len(a.before) + len(a.after))
+		if work > annotationWorkBudget {
+			return imageError{
+				error:   fmt.Errorf("checking the images annotations exceeds its work budget of %d bytes", annotationWorkBudget),
+				dropped: r.dropped(),
+			}
+		}
+		for _, c := range images.AnnotationConflicts(values, a.before, a.after) {
+			if !seen[c] {
+				seen[c] = true
 				conflicts = append(conflicts, c)
 			}
 		}
@@ -251,6 +263,15 @@ func (r rewriteResult) checkAnnotations() error {
 	if len(conflicts) == 0 {
 		return nil
 	}
+	return imageError{
+		error:   fmt.Errorf("the images annotation of Chart.yaml cannot be rewritten to match values.yaml for %s", strings.Join(conflicts, ", ")),
+		dropped: r.dropped(),
+	}
+}
+
+// dropped reports every reference the image rewrite would have changed as
+// unmapped, for a chart served with its images unchanged.
+func (r rewriteResult) dropped() []images.Unmapped {
 	rep := r.report()
 	dropped := make([]images.Unmapped, 0, len(rep.Rewritten)+len(rep.Unmapped))
 	seen := map[string]bool{}
@@ -267,10 +288,7 @@ func (r rewriteResult) checkAnnotations() error {
 			dropped = append(dropped, u)
 		}
 	}
-	return imageError{
-		error:   fmt.Errorf("the images annotation of Chart.yaml cannot be rewritten to match values.yaml for %s", strings.Join(conflicts, ", ")),
-		dropped: dropped,
-	}
+	return dropped
 }
 
 // rewriteChart copies the chart archive src to dst with the dependency
@@ -339,11 +357,14 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 				res.findings = append(res.findings, found...)
 				res.appVersions[chartDir] = appVersion
 				out = images.Apply(data, splices)
+				if err := withinFileLimit(hd.Name, out); err != nil {
+					return err
+				}
 				if err := stillParses(hd.Name, out, splices); err != nil {
 					return err
 				}
 				if before := imagesAnnotation(data); before != "" {
-					res.annotations = append(res.annotations, [2]string{before, imagesAnnotation(out)})
+					res.annotations = append(res.annotations, annotationCheck{dir: chartDir, before: before, after: imagesAnnotation(out)})
 				}
 				return nil
 			})
@@ -403,14 +424,23 @@ func rewriteValuesEntry(ctx context.Context, res *rewriteResult, i int, name, ch
 		return data, nil
 	}
 	out := images.Apply(data, splices)
-	if int64(len(out)) > loader.MaxDecompressedFileSize {
-		return nil, imageError{error: fmt.Errorf("%s is larger than the maximum file size %d after rewriting", name, loader.MaxDecompressedFileSize)}
+	if err := withinFileLimit(name, out); err != nil {
+		return nil, err
 	}
 	if err := stillParses(name, out, splices); err != nil {
 		return nil, err
 	}
 	res.replace[i] = splices
 	return out, nil
+}
+
+// withinFileLimit fails a file the image rewrite made larger than Helm's
+// per-file limit, so the chart is served with its images unchanged.
+func withinFileLimit(name string, out []byte) error {
+	if int64(len(out)) > loader.MaxDecompressedFileSize {
+		return imageError{error: fmt.Errorf("%s is larger than the maximum file size %d after rewriting", name, loader.MaxDecompressedFileSize)}
+	}
+	return nil
 }
 
 // imagesAnnotation returns the annotation Bitnami's

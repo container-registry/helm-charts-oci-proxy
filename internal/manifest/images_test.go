@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -553,5 +554,73 @@ func TestImages_TruncatedUpstreamIsNotRetriedWithoutImages(t *testing.T) {
 	}
 	if n := f.downloads.Load(); n != 1 {
 		t.Errorf("%d downloads, want 1", n)
+	}
+}
+
+func TestImages_ChartYAMLOverFileSizeLimitServesImagesUnchanged(t *testing.T) {
+	chartYAML := "apiVersion: v2\nname: demo\nversion: 1.0.0\nannotations:\n  images: |\n    - name: a\n      image: quay.io/a/b:1\n"
+	tgz := tarballOf(t, [][2]string{{"demo/Chart.yaml", chartYAML}, {"demo/values.yaml", "x: 1\n"}})
+	old := loader.MaxDecompressedFileSize
+	t.Cleanup(func() { loader.MaxDecompressedFileSize = old })
+	loader.MaxDecompressedFileSize = int64(len(chartYAML)) + 1
+	f, _, _ := newImageFixture(t, tgz)
+	before := imageRewriteFailures.Value()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v2/"+f.repo+"/manifests/1.0.0", nil)
+	if err := f.m.Handle(rec, req); err != nil {
+		t.Fatalf("a Chart.yaml the image rewrite makes too large failed the chart: %v", err)
+	}
+	if d := manifestOf(t, rec.Body.Bytes()).Layers[0].Digest; d != digest.FromBytes(tgz) {
+		t.Fatalf("layer %s, want the upstream archive", d)
+	}
+	if got := imageRewriteFailures.Value() - before; got != 1 {
+		t.Errorf("image_rewrite_failures grew by %d, want 1", got)
+	}
+}
+
+// A parent's own image that a subchart's unrewritable annotation also lists
+// does not touch what the subchart renders.
+func TestImages_AnnotationIsCheckedAgainstItsChartsValues(t *testing.T) {
+	escaped := "  images: \"- name: x\\n  image: quay.io/org/x:1\\n\"\n"
+	for _, tc := range []struct {
+		name, parentValues string
+		rewritten          bool
+	}{
+		{"the parent's own image", "image: quay.io/org/x:1\n", true},
+		{"the parent overrides the subchart's image", "sub:\n  image: quay.io/org/x:1\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tgz := tarballOf(t, [][2]string{
+				{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
+				{"demo/values.yaml", tc.parentValues},
+				{"demo/charts/sub/Chart.yaml", "apiVersion: v2\nname: sub\nversion: 0.1.0\nannotations:\n" + escaped},
+				{"demo/charts/sub/values.yaml", "image: quay.io/org/other:1\n"},
+			})
+			f, _, _ := newImageFixture(t, tgz)
+			_, body := f.manifest(t, "")
+			man := manifestOf(t, body)
+			if got := man.Layers[0].Digest != digest.FromBytes(tgz); got != tc.rewritten {
+				t.Errorf("rewritten %v, want %v; unmapped %s", got, tc.rewritten, man.Annotations[AnnotationImagesUnmapped])
+			}
+		})
+	}
+}
+
+func TestImages_AnnotationCheckHasAWorkBudget(t *testing.T) {
+	var values, ann strings.Builder
+	ann.WriteString("apiVersion: v2\nname: demo\nversion: 1.0.0\nannotations:\n  images: |\n")
+	for i := range 3000 {
+		fmt.Fprintf(&values, "i%d:\n  image: quay.io/a/i%d:1\n", i, i)
+		fmt.Fprintf(&ann, "    - name: i%d\n      image: quay.io/a/i%d:1\n", i, i)
+	}
+	tgz := tarballOf(t, [][2]string{{"demo/Chart.yaml", ann.String()}, {"demo/values.yaml", values.String()}})
+	f, _, _ := newImageFixture(t, tgz)
+	before := imageRewriteFailures.Value()
+	_, body := f.manifest(t, "")
+	if d := manifestOf(t, body).Layers[0].Digest; d != digest.FromBytes(tgz) {
+		t.Fatalf("layer %s, want the upstream archive", d)
+	}
+	if got := imageRewriteFailures.Value() - before; got != 1 {
+		t.Errorf("image_rewrite_failures grew by %d, want 1", got)
 	}
 }
