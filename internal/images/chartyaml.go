@@ -3,7 +3,6 @@ package images
 import (
 	"bytes"
 	"context"
-	"slices"
 	"sort"
 	"strings"
 
@@ -64,15 +63,17 @@ func RewriteChartYAML(ctx context.Context, src []byte, dir string, opt Options) 
 // rewrite could not parse or locate.
 func AnnotationConflicts(values []Finding, before, after string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for _, f := range values {
 		from, to := f.Repositories()
-		if from == "" || !strings.Contains(before, from) {
+		if from == "" || seen[from] || !strings.Contains(before, from) {
 			continue
 		}
 		if to == "" {
 			to = from
 		}
-		if !strings.Contains(after, to) && !slices.Contains(out, from) {
+		if !strings.Contains(after, to) {
+			seen[from] = true
 			out = append(out, from)
 		}
 	}
@@ -103,7 +104,7 @@ func annotation(ctx context.Context, chart *source, v *yaml.Node, dir string, op
 	for _, item := range doc.Content[0].Content {
 		if item = resolve(item); item != nil && item.Kind == yaml.MappingNode {
 			if img := strScalar(ownFields(item)["image"]); img != nil {
-				s.image(map[string]*yaml.Node{"image": img}, "", noPath)
+				s.image(map[string]*yaml.Node{"image": img}, "", nil)
 			}
 		}
 	}

@@ -131,6 +131,30 @@ func TestImages_RegistryFromAnotherChart(t *testing.T) {
 			},
 		},
 		{
+			name: "an anchored map is also used for a subchart with a registry key",
+			files: [][2]string{
+				{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
+				{"demo/values.yaml", "defaults: &pg\n  repository: bitnamilegacy/postgresql\n  tag: 16.1.0\npostgresql:\n  image: *pg\n"},
+				{"demo/charts/postgresql/Chart.yaml", "apiVersion: v2\nname: postgresql\nversion: 13.2.24\n"},
+				{"demo/charts/postgresql/values.yaml", bitnamiValues},
+				{"demo/charts/postgresql/templates/sts.yaml", registryTemplate},
+			},
+			rendered: []string{"harbor.example.com/dockerhub-proxy/bitnamilegacy/postgresql:16.1.0"},
+			unmapped: []images.Unmapped{{From: "bitnamilegacy/postgresql:16.1.0", Reason: images.ReasonImplicitDisabled}},
+		},
+		{
+			name: "a reference found by its key in a subchart with a chart-wide registry",
+			files: [][2]string{
+				{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
+				{"demo/values.yaml", "web:\n  controllerImage: nginx:1\n"},
+				{"demo/charts/web/Chart.yaml", "apiVersion: v2\nname: web\nversion: 0.1.0\n"},
+				{"demo/charts/web/values.yaml", "imageRegistry: quay.io\ncontrollerImage: nginx:1\n"},
+				{"demo/charts/web/templates/pod.yaml", "image: {{ .Values.imageRegistry }}/{{ .Values.controllerImage }}\n"},
+			},
+			rendered: []string{"quay.io/nginx:1"},
+			unmapped: []images.Unmapped{{From: "nginx:1", Reason: images.ReasonImplicitDisabled}},
+		},
+		{
 			name: "a global under another key of the parent does not reach a sibling subchart",
 			files: [][2]string{
 				{"demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},

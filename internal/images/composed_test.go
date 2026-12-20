@@ -76,24 +76,51 @@ func TestRewriteValues_LayoutChartAndGlobalRegistry(t *testing.T) {
 	}
 }
 
-func TestRewriteValues_ImplicitRewriteRecordsItsPath(t *testing.T) {
-	_, findings, _, err := RewriteValues(t.Context(), []byte(airflowValues), "airflow", Options{Mapping: testMapping, Implicit: true})
+func TestRewriteValues_FindingsRecordTheirKeyPaths(t *testing.T) {
+	in := airflowValues + `defaults: &img
+  repository: nginx
+  tag: "1"
+web:
+  image: *img
+  controllerImage: busybox:1
+`
+	_, findings, _, err := RewriteValues(t.Context(), []byte(in), "airflow", Options{Mapping: testMapping, Implicit: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths := map[string]string{}
+	type got struct {
+		paths   string
+		implied bool
+	}
+	found := map[string]got{}
 	for _, f := range findings {
-		paths[f.Base] = f.Path
+		found[f.Base] = got{strings.Join(f.Paths, ","), f.Implied}
 	}
-	want := map[string]string{
-		"apache/airflow":           "images.airflow",
-		"bitnamilegacy/postgresql": "postgresql.image",
-		"docker.io/busybox":        "",
+	want := map[string]got{
+		"apache/airflow":           {"images.airflow", true},
+		"bitnamilegacy/postgresql": {"postgresql.image", true},
+		// A sequence item composes with nothing from another chart.
+		"docker.io/busybox": {"", false},
+		// An anchored map is found once, under every path that uses it.
+		"nginx":   {"defaults,web.image", true},
+		"busybox": {"web.controllerImage", true},
 	}
-	for base, p := range want {
-		if got, ok := paths[base]; !ok || got != p {
-			t.Errorf("%s: path %q (found %v), want %q", base, got, ok, p)
+	for base, w := range want {
+		if g, ok := found[base]; !ok || g != w {
+			t.Errorf("%s: %+v (found %v), want %+v", base, g, ok, w)
 		}
+	}
+}
+
+func TestRewriteValues_ComposedAliasPathKeepsTheReference(t *testing.T) {
+	in := "defaults: &img\n  repository: nginx\n  tag: \"1\"\nweb:\n  image: *img\n"
+	opt := Options{Mapping: testMapping, Implicit: true, Composed: map[string]bool{ComposedKey("c", "web.image"): true}}
+	splices, findings, _, err := RewriteValues(t.Context(), []byte(in), "c", opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(splices) != 0 || findings[0].Reason != ReasonImplicitDisabled {
+		t.Errorf("an anchored map used where another chart supplies the registry was rewritten: %+v", findings)
 	}
 }
 

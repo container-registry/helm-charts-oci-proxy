@@ -116,8 +116,13 @@ func (r *rewriteResult) composedRegistries() map[string]bool {
 	subs := r.subcharts()
 	out := map[string]bool{}
 	for _, f := range r.values {
-		if f.Path != "" && (r.registryBelow(subs, f.Dir, f.Path) || r.registryAbove(subs, f.Dir, f.Path)) {
-			out[images.ComposedKey(f.Dir, f.Path)] = true
+		if !f.Implied {
+			continue
+		}
+		for _, p := range f.Paths {
+			if p != "" && (r.registryBelow(subs, f.Dir, p) || r.registryAbove(subs, f.Dir, p)) {
+				out[images.ComposedKey(f.Dir, p)] = true
+			}
 		}
 	}
 	return out
@@ -169,4 +174,48 @@ type composedError struct{ keys map[string]bool }
 
 func (e composedError) Error() string {
 	return "image maps get their registry from another chart: " + strings.Join(slices.Sorted(maps.Keys(e.keys)), ", ")
+}
+
+// annotationWorkBudget bounds the bytes searched by the images annotation
+// check of one chart; real charts need well under 1%.
+const annotationWorkBudget = 256 << 20
+
+// annotationCheck is the images annotation of chart directory dir as
+// published and as rewritten.
+type annotationCheck struct{ dir, before, after string }
+
+// valuesOf returns the values findings that decide what chart directory dir
+// renders: its own, and those of its parents under the keys Helm passes to
+// it, which override its values.
+func (r *rewriteResult) valuesOf(dir string) []images.Finding {
+	prefixes := map[string][]string{dir: {""}}
+	for d := dir; ; {
+		parent, base, ok := splitSubchart(d)
+		if !ok || r.layouts[parent] == nil {
+			break
+		}
+		name := base
+		if l := r.layouts[d]; l != nil && l.name != "" {
+			name = l.name
+		}
+		for _, k := range r.layouts[parent].keys(name) {
+			for _, p := range prefixes[d] {
+				prefixes[parent] = append(prefixes[parent], k+"."+p)
+			}
+		}
+		d = parent
+	}
+	var out []images.Finding
+	for _, f := range r.values {
+		ps, ok := prefixes[f.Dir]
+		if !ok {
+			continue
+		}
+		if f.Dir == dir || slices.ContainsFunc(f.Paths, func(p string) bool {
+			return slices.ContainsFunc(ps, func(pre string) bool { return strings.HasPrefix(p+".", pre) })
+		}) {
+			out = append(out, f)
+		}
+	}
+	return out
 }

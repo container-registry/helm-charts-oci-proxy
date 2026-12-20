@@ -41,18 +41,15 @@ type Layout struct {
 	GlobalRegistry bool
 }
 
-// noPath is the key path inside a sequence.
-const noPath = "\x00"
-
 func childPath(p, key string) string {
-	switch p {
-	case noPath:
-		return noPath
-	case "":
+	if p == "" {
 		return key
 	}
 	return p + "." + key
 }
+
+// maxPaths bounds the key paths kept per node; aliases can give a node many.
+const maxPaths = 16
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
@@ -107,7 +104,7 @@ func RewriteValues(ctx context.Context, src []byte, dir string, opt Options) (sp
 	}
 	s := newScanner(ctx, body, dir, opt)
 	s.rootRegistryKeys(&doc)
-	s.walk(&doc, "", "")
+	s.walk(&doc, "", nil)
 	s.finish()
 	if s.err != nil {
 		return nil, nil, Layout{}, s.err
@@ -138,17 +135,65 @@ type scanner struct {
 	// until the whole file is read; see finish.
 	implicit []implicitRewrite
 	layout   Layout
+	// parents are the places a node is the value of, the first one and one
+	// per alias that refers to it, for its key paths.
+	parents map[*yaml.Node][]parentKey
+	paths   map[*yaml.Node][]string
+	// nodes holds the map or scalar of each finding that has one, and
+	// registryMaps the maps with a registry key.
+	nodes        map[int]*yaml.Node
+	registryMaps []*yaml.Node
+}
+
+// parentKey is a mapping and the key a node is the value of; a nil mapping
+// with sequence false is the document root.
+type parentKey struct {
+	mapping  *yaml.Node
+	key      string
+	sequence bool
 }
 
 type implicitRewrite struct {
 	finding int
 	edits   []edit
-	path    string
 }
 
 func newScanner(ctx context.Context, body []byte, dir string, opt Options) *scanner {
 	return &scanner{ctx: ctx, text: newSource(body), dir: dir, opt: opt,
-		visited: map[*yaml.Node]bool{}, fields: map[*yaml.Node]map[string]*yaml.Node{}}
+		visited: map[*yaml.Node]bool{}, fields: map[*yaml.Node]map[string]*yaml.Node{},
+		parents: map[*yaml.Node][]parentKey{}, paths: map[*yaml.Node][]string{}, nodes: map[int]*yaml.Node{}}
+}
+
+// keyPaths returns the dot-separated key paths a node is reachable under,
+// through every alias, at most maxPaths. Paths through sequences are left
+// out: Helm replaces sequences of a parent's values instead of merging them.
+func (s *scanner) keyPaths(n *yaml.Node) []string {
+	if ps, ok := s.paths[n]; ok {
+		return ps
+	}
+	// Marks n in progress, so an alias of its own ancestor ends here.
+	s.paths[n] = nil
+	var out []string
+	for _, pk := range s.parents[n] {
+		var from []string
+		switch {
+		case pk.sequence:
+			continue
+		case pk.mapping == nil:
+			from = []string{""}
+		default:
+			for _, q := range s.keyPaths(pk.mapping) {
+				from = append(from, childPath(q, pk.key))
+			}
+		}
+		for _, q := range from {
+			if len(out) < maxPaths && !slices.Contains(out, q) {
+				out = append(out, q)
+			}
+		}
+	}
+	s.paths[n] = out
+	return out
 }
 
 // spend counts n steps and fails once the budget is used up or the context
@@ -174,10 +219,20 @@ func resolve(n *yaml.Node) *yaml.Node {
 
 // walk visits every mapping once, also through aliases, so an anchored image
 // is found once however often it is referenced. key is the key n is the value
-// of, empty for a sequence item and the document; p is the key path of n.
-func (s *scanner) walk(n *yaml.Node, key, p string) {
+// of in mapping parent, empty for a sequence item and the document.
+func (s *scanner) walk(n *yaml.Node, key string, parent *yaml.Node) {
+	sequence := parent != nil && parent.Kind == yaml.SequenceNode
+	if sequence {
+		parent = nil
+	}
 	n = resolve(n)
-	if n == nil || s.err != nil || s.visited[n] {
+	if n == nil || s.err != nil {
+		return
+	}
+	if n.Kind != yaml.DocumentNode && len(s.parents[n]) < maxPaths {
+		s.parents[n] = append(s.parents[n], parentKey{mapping: parent, key: key, sequence: sequence})
+	}
+	if s.visited[n] {
 		return
 	}
 	if s.err = s.spend(1); s.err != nil {
@@ -186,12 +241,12 @@ func (s *scanner) walk(n *yaml.Node, key, p string) {
 	switch n.Kind {
 	case yaml.DocumentNode:
 		for _, c := range n.Content {
-			s.walk(c, "", p)
+			s.walk(c, "", nil)
 		}
 	case yaml.SequenceNode:
 		s.visited[n] = true
 		for _, c := range n.Content {
-			s.walk(c, "", noPath)
+			s.walk(c, "", n)
 		}
 	case yaml.MappingNode:
 		s.visited[n] = true
@@ -200,21 +255,20 @@ func (s *scanner) walk(n *yaml.Node, key, p string) {
 			s.err = err
 			return
 		}
-		if _, has := registryOf(fields); has && p != noPath && p != "" {
-			s.layout.Registries = append(s.layout.Registries, p)
+		if _, has := registryOf(fields); has {
+			s.registryMaps = append(s.registryMaps, n)
 		}
-		isImage := s.image(fields, key, p)
+		isImage := s.image(fields, key, n)
 		s.references(n, fields, key, isImage)
 		if key == "global" {
 			// Istio nests its global values under another key. Helm passes
 			// only the top-level global to subcharts.
-			if s.registryOnly(fields["hub"]) && p == "global" {
+			if s.registryOnly(fields["hub"]) && slices.Contains(s.keyPaths(n), "global") {
 				s.layout.GlobalRegistry = true
 			}
 		}
 		for i := 1; i < len(n.Content); i += 2 {
-			k := n.Content[i-1].Value
-			s.walk(n.Content[i], k, childPath(p, k))
+			s.walk(n.Content[i], n.Content[i-1].Value, n)
 		}
 	}
 }
@@ -302,9 +356,18 @@ func imageLike(key string) bool {
 
 // image reports the reference a mapping describes, if any: a repository,
 // image or name string, optionally with registry, tag and digest siblings.
-// key is the key of the mapping and p its key path. It returns false when the
+// key is the key of the mapping and node the mapping, or the scalar of a
+// reference found by its key; nil outside values. It returns false when the
 // mapping names no image.
-func (s *scanner) image(fields map[string]*yaml.Node, key, p string) bool {
+func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Node) bool {
+	if node != nil {
+		start := len(s.findings)
+		defer func() {
+			for i := start; i < len(s.findings); i++ {
+				s.nodes[i] = node
+			}
+		}()
+	}
 	nameNode, byName := strScalar(fields["repository"]), false
 	if nameNode == nil || nameNode.Value == "" {
 		nameNode = strScalar(fields["image"])
@@ -447,7 +510,7 @@ func (s *scanner) image(fields map[string]*yaml.Node, key, p string) bool {
 	f.Target, f.Library = t, lib
 	s.findings = append(s.findings, f)
 	if hostText == "" && !namespace {
-		s.implicit = append(s.implicit, implicitRewrite{finding: len(s.findings) - 1, edits: edits, path: p})
+		s.implicit = append(s.implicit, implicitRewrite{finding: len(s.findings) - 1, edits: edits})
 	} else {
 		s.edits = append(s.edits, edits...)
 	}
@@ -459,14 +522,22 @@ func (s *scanner) image(fields map[string]*yaml.Node, key, p string) bool {
 // ingress-nginx renders global.image.registry/ingress-nginx/controller, and a
 // docker.io target inserted there would double the registry.
 func (s *scanner) finish() {
+	for i, n := range s.nodes {
+		s.findings[i].Paths = s.keyPaths(n)
+	}
+	for _, n := range s.registryMaps {
+		for _, p := range s.keyPaths(n) {
+			if p != "" && !slices.Contains(s.layout.Registries, p) {
+				s.layout.Registries = append(s.layout.Registries, p)
+			}
+		}
+	}
 	for _, r := range s.implicit {
 		f := &s.findings[r.finding]
-		composed := r.path != noPath && s.opt.Composed[ComposedKey(s.dir, r.path)]
+		composed := slices.ContainsFunc(f.Paths, func(p string) bool { return s.opt.Composed[ComposedKey(s.dir, p)] })
 		if !s.chartRegistry && !composed {
 			s.edits = append(s.edits, r.edits...)
-			if r.path != noPath {
-				f.Path = r.path
-			}
+			f.Implied = true
 			continue
 		}
 		f.Reason, f.Target, f.Library = ReasonImplicitDisabled, "", false
@@ -602,7 +673,7 @@ func (s *scanner) reference(n, tag *yaml.Node) {
 			return
 		}
 	}
-	s.image(map[string]*yaml.Node{"image": v, "tag": tag}, "", noPath)
+	s.image(map[string]*yaml.Node{"image": v, "tag": tag}, "", v)
 }
 
 // registryOf returns the node a mapping takes its registry from and whether
