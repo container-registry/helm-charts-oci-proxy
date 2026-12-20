@@ -197,6 +197,8 @@ func copyArchive(dst io.Writer, src io.Reader, edit entryEditor) error {
 	tr := tar.NewReader(zr)
 	zw := gzip.NewWriter(dst)
 	tw := tar.NewWriter(zw)
+	// io.Copy would allocate a 32 KiB buffer for every entry.
+	buf := make([]byte, 32<<10)
 	for i := 0; ; i++ {
 		hd, err := tr.Next()
 		if err == io.EOF {
@@ -224,7 +226,7 @@ func copyArchive(dst io.Writer, src io.Reader, edit entryEditor) error {
 			}
 			return rewriteError{err}
 		}
-		if _, err := io.Copy(tw, data); err != nil {
+		if _, err := io.CopyBuffer(tw, data, buf); err != nil {
 			return err
 		}
 	}
