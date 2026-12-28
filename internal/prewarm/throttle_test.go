@@ -78,6 +78,29 @@ func TestThrottle_Date(t *testing.T) {
 	}
 }
 
+// A date less than a second ahead of a whole one is not cut to it.
+func TestRetryAfter_DateIsNotRoundedDown(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if got := retryAfter(at.Format(http.TimeFormat), at.Add(-1400*time.Millisecond)); got < 1400*time.Millisecond {
+		t.Errorf("waits %v, want at least 1.4s", got)
+	}
+}
+
+func TestThrottle_JitterStaysWithinTheLimit(t *testing.T) {
+	var waits []time.Duration
+	tr := newThrottleTransport(roundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"60"}}, Body: http.NoBody}, nil
+	}))
+	tr.jitter = func(d time.Duration) time.Duration { return d / 10 }
+	tr.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	if _, err := tr.RoundTrip(httptest.NewRequest("GET", "https://r.example.com/v2/x", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(waits, []time.Duration{maxRetryAfter, maxRetryAfter}) {
+		t.Errorf("waits %v, want at most %v", waits, maxRetryAfter)
+	}
+}
+
 // After a wait that is too long to sit out, the rest of the image is not
 // requested from the host either.
 func TestThrottle_StopsAfterALongWait(t *testing.T) {

@@ -249,9 +249,7 @@ half of it. The reference then stays as published and is listed in `unmapped`:
 | the chart, or a parent's `global`, has a chart-wide registry, and the rule changes the repository key | `prefix-rule` |
 | a parent chart overrides only the registry or only the repository of a subchart's image, and rules exist below the registry | `prefix-rule` |
 | the prefix is a whole repository and the target has no path | `prefix-rule` |
-| two images share a key through a YAML anchor and need different values in it | `excluded` | an `IMAGE_MIRRORS` entry with the target `-` covers it ([Repository prefixes](#repository-prefixes)) |
-| `prefix-rule` | a repository prefix of `IMAGE_MIRRORS` may apply, but the rewrite could send images elsewhere ([Repository prefixes](#repository-prefixes)) |
-| `shared-value` |
+| two images share a key through a YAML anchor and need different values in it | `shared-value` |
 
 Without prefixes and exclusions in `IMAGE_MIRRORS` nothing of this section applies.
 
@@ -780,8 +778,8 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   cache only what is requested; it then needs `true` to hold the layers. (Read from `src/controller/proxy` of
   goharbor/harbor at `d6fb13fa7a`, 2026-12-24.)
 - `PREWARM_PLATFORMS`, for example `linux/amd64,linux/arm64`, limits which platforms of a multi-platform image are
-  requested; empty (default) requests all. An entry without a variant matches every variant (`linux/arm` matches
-  `linux/arm/v7`), attestations are skipped, and an image without an index is always requested. An image with none of
+  requested; empty (default) requests all, attestations included. An entry without a variant matches every variant
+  (`linux/arm` matches `linux/arm/v7`), attestations are then skipped, and an image without an index is always requested. An image with none of
   the platforms counts as failed. Read [what Harbor stores then](#platforms-harbor-does-not-have) first.
 - `PREWARM_SKIP_DISABLED=true` leaves out images that `values.yaml` has only under maps with `enabled: false`, at any
   level above the image. The default `false` requests them, so that enabling a component later finds its image in the
@@ -1154,5 +1152,5 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `PREWARM_REGISTRY` | empty | `host[:port]` of a private registry among the `IMAGE_MIRRORS` targets that is not Harbor ([chapter 8](#a-private-mirror-that-is-not-harbor)). Requires the next two. |
 | `PREWARM_USERNAME` / `PREWARM_PASSWORD` | empty | Login for `PREWARM_REGISTRY`, sent to that host only. |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
-| `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`; `PREWARM_REGISTRY`, `PREWARM_USERNAME` and `PREWARM_PASSWORD` go together. |
+| `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |
 | `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses, single-label hosts and names outside an ICANN top-level domain additionally need `ALLOW_PRIVATE_NETWORKS=true`; non-ASCII hosts are always refused. |

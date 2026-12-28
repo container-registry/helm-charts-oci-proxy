@@ -67,14 +67,19 @@ func newTestCA(dir string) (*testCA, error) {
 		return nil, err
 	}
 	names := []string{hostJetstack, hostCharts, hostHarbor, hostMirror, "localhost"}
+	ips := []net.IP{net.IPv4(127, 0, 0, 1)}
 	if u, err := url.Parse(os.Getenv("ACCEPTANCE_HARBOR_URL")); err == nil && u.Hostname() != "" {
-		names = append(names, u.Hostname())
+		if ip := net.ParseIP(u.Hostname()); ip != nil {
+			ips = append(ips, ip)
+		} else {
+			names = append(names, u.Hostname())
+		}
 	}
 	leafTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "chartproxy acceptance upstreams"},
 		DNSNames:     names,
-		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+		IPAddresses:  ips,
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.Add(48 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -135,7 +140,10 @@ func (p *connectProxy) URL() string { return "http://" + p.ln.Addr().String() }
 func (p *connectProxy) route(host string, s *httptest.Server) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.routes[host+":443"] = s.Listener.Addr().String()
+	if _, _, err := net.SplitHostPort(host); err != nil {
+		host = net.JoinHostPort(host, "443")
+	}
+	p.routes[host] = s.Listener.Addr().String()
 }
 
 func (p *connectProxy) close() { p.srv.Close() }

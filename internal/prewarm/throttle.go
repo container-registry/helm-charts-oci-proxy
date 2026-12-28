@@ -49,7 +49,7 @@ func (t *throttleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	wait, stopped := t.stopped[r.URL.Host]
 	t.mu.Unlock()
 	if stopped {
-		return nil, fmt.Errorf("not requested, %s asked to wait %s (Retry-After)", r.URL.Host, wait)
+		return nil, fmt.Errorf("not requested, %s asked to wait %s (Retry-After)", r.URL.Host, wait.Round(time.Second))
 	}
 	backoff := time.Second
 	for attempt := 1; ; attempt++ {
@@ -74,7 +74,7 @@ func (t *throttleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 		_ = res.Body.Close()
 		wait = max(wait, backoff)
-		if err := t.sleep(r.Context(), wait+t.jitter(wait)); err != nil {
+		if err := t.sleep(r.Context(), min(wait+t.jitter(wait), maxRetryAfter)); err != nil {
 			return nil, err
 		}
 		backoff *= 3
@@ -85,12 +85,12 @@ func (t *throttleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // is missing, unreadable or in the past.
 func retryAfter(header string, now time.Time) time.Duration {
 	if at, err := http.ParseTime(header); err == nil {
-		return max(at.Sub(now), 0).Round(time.Second)
+		return max(at.Sub(now), 0)
 	}
-	// ParseUint returns the maximum for a number that is too large.
-	const most = uint64(24 * time.Hour / time.Second)
-	s, _ := strconv.ParseUint(header, 10, 64)
-	return time.Duration(min(s, most)) * time.Second
+	// ParseInt returns the maximum for a number that is too large.
+	const most = int64(24 * time.Hour / time.Second)
+	s, _ := strconv.ParseInt(header, 10, 64)
+	return time.Duration(max(min(s, most), 0)) * time.Second
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {

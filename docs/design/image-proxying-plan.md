@@ -533,7 +533,7 @@ Decision 21 changed it.
 29. **One private mirror gets a login, bound to its host.** `PREWARM_REGISTRY`, `PREWARM_USERNAME` and
     `PREWARM_PASSWORD` are plain variables, filled with `valueFrom` like the Harbor password. go-containerregistry sends
     a login to any token service the registry names, so the transport for this mirror refuses a request with
-    credentials to another host or port, removes them on a redirect, and refuses plain HTTP except to loopback. That
+    credentials to another host or port or over plain HTTP, except to loopback. A redirect is followed without them. That
     rules out registries with a token service on another host; a setting that names the token host can be added when
     someone needs it. Requests to Harbor are unchanged: its token service follows Harbor's external URL, which may differ
     from `HARBOR_URL`. Several private mirrors would need a list or a Docker config file and are left out.

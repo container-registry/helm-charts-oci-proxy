@@ -135,7 +135,7 @@ func chartImages(rendered []byte, annotations map[string]string, m *mirrors) *Ch
 	if m == nil {
 		m = &mirrors{}
 	}
-	ci := &ChartImages{RewriteInfo: hasRewriteInfo(annotations), ExpectRewrite: m.mapping.Len() > 0}
+	ci := &ChartImages{RewriteInfo: hasRewriteInfo(annotations), ExpectRewrite: len(m.pairs) > 0}
 	var errs []string
 	decode := func(key string, v any) {
 		if raw := annotations[key]; raw != "" {
@@ -350,7 +350,13 @@ func containsTarget(ref string, targets []string) bool {
 
 func hasPathPrefix(ref, prefix string) bool {
 	prefix = strings.TrimSuffix(prefix, "/")
-	return ref == prefix || strings.HasPrefix(ref, prefix+"/")
+	rest, ok := strings.CutPrefix(ref, prefix)
+	if !ok || rest == "" || rest[0] == '/' {
+		return ok
+	}
+	// A target that is a whole repository ends at the tag or digest. After a
+	// bare host the colon starts a port.
+	return strings.Contains(prefix, "/") && (rest[0] == ':' || rest[0] == '@')
 }
 
 // knownRegistries are hosts that, found inside a repository path, mean a

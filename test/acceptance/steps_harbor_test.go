@@ -38,6 +38,9 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 				continue
 			}
 			c := row.Cells
+			if w.shared != nil && (w.shared.exists("projects/"+c[0].Value) || w.shared.exists("registries/"+c[1].Value)) {
+				return fmt.Errorf("the project %s or the endpoint %s exists in this Harbor already, and is not touched", c[0].Value, c[1].Value)
+			}
 			if err := w.harbor.addProxyCache(c[0].Value, c[1].Value, c[2].Value, c[3].Value); err != nil {
 				return err
 			}

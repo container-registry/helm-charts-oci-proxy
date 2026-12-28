@@ -55,6 +55,12 @@ func (s *sharedHarbor) setExisting(names map[string]bool) {
 	s.existing = names
 }
 
+func (s *sharedHarbor) exists(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.existing[key]
+}
+
 func (s *sharedHarbor) createdNames() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -61,8 +61,15 @@ func (m *mirrors) mirrored(ref string) bool {
 func (m *mirrors) originals(ref string) []string {
 	var out []string
 	for _, p := range m.pairs {
-		if hasPathPrefix(ref, p[1]) {
-			out = append(out, normalizeRef(p[0]+strings.TrimPrefix(ref, p[1])))
+		if !hasPathPrefix(ref, p[1]) {
+			continue
+		}
+		from := normalizeRef(p[0] + strings.TrimPrefix(ref, p[1]))
+		// A longer rule, or an exclusion, may cover this source instead.
+		repo, _, _ := images.SplitReference(from)
+		host, path, _ := strings.Cut(repo, "/")
+		if target, _, _ := m.mapping.Find(host, path); target == p[1] {
+			out = append(out, from)
 		}
 	}
 	return out

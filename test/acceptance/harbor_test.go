@@ -504,6 +504,9 @@ func realHarborFromEnv(client *http.Client) (*harborAPI, error) {
 		return nil, fmt.Errorf("@harbor scenarios need ACCEPTANCE_HARBOR_URL, ACCEPTANCE_HARBOR_ADMIN_USERNAME, " +
 			"ACCEPTANCE_HARBOR_ADMIN_PASSWORD, ACCEPTANCE_HARBOR_ROBOT_NAME and ACCEPTANCE_HARBOR_ROBOT_SECRET")
 	}
+	if !strings.HasPrefix(a.base, "https://") {
+		return nil, fmt.Errorf("ACCEPTANCE_HARBOR_URL is %q, want https://: only HTTPS goes through sharedHarbor", a.base)
+	}
 	return a, nil
 }
 

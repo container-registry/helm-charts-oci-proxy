@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -51,8 +52,22 @@ func TestImages_PrefixRuleAcrossCharts(t *testing.T) {
 			if got := renderedImages(t, readLayer(t, f, man.Layers[0].Digest)); !slices.Equal(got, []string{tc.rendered}) {
 				t.Errorf("rendered %q, want %q", got, tc.rendered)
 			}
-			if tc.reason != "" && !strings.Contains(man.Annotations[AnnotationImagesUnmapped], tc.reason) {
-				t.Errorf("unmapped %s, want a reason %s", man.Annotations[AnnotationImagesUnmapped], tc.reason)
+			raw := man.Annotations[AnnotationImagesUnmapped]
+			if tc.reason == "" {
+				if raw != "" {
+					t.Errorf("unmapped %s, want none", raw)
+				}
+				return
+			}
+			var unmapped []images.Unmapped
+			if err := json.Unmarshal([]byte(raw), &unmapped); err != nil {
+				t.Fatalf("%v: %q", err, raw)
+			}
+			// The subchart's own reference, whatever the parent makes of it.
+			if !slices.ContainsFunc(unmapped, func(u images.Unmapped) bool {
+				return strings.HasSuffix(u.From, "/redis:7") && u.Reason == tc.reason
+			}) {
+				t.Errorf("unmapped %s, want the image of the subchart with reason %s", raw, tc.reason)
 			}
 		})
 	}
