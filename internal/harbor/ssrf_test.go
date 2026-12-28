@@ -40,10 +40,10 @@ func TestProvisionerRefusesPrivateHosts(t *testing.T) {
 // another upstream is not success.
 func TestEnsureProxyCacheSlugCollision(t *testing.T) {
 	f, c := newFake(t)
-	if err := c.EnsureProxyCache(t.Context(), "a-b.example.com"); err != nil {
+	if _, err := c.EnsureProxyCache(t.Context(), "a-b.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.EnsureProxyCache(t.Context(), "a.b.example.com"); err == nil {
+	if _, err := c.EnsureProxyCache(t.Context(), "a.b.example.com"); err == nil {
 		t.Errorf("a.b.example.com accepted the endpoint of a-b.example.com: %v", f.registries)
 	}
 	// A project of the same name on another endpoint is not success either.
@@ -51,7 +51,7 @@ func TestEnsureProxyCacheSlugCollision(t *testing.T) {
 	f.registries = append(f.registries, map[string]any{"id": 99, "name": "auto-c-example-com", "url": "https://c.example.com"})
 	f.projects = append(f.projects, map[string]any{"project_id": 98, "name": "proxy-c-example-com", "registry_id": 1})
 	f.mu.Unlock()
-	if err := c.EnsureProxyCache(t.Context(), "c.example.com"); err == nil {
+	if _, err := c.EnsureProxyCache(t.Context(), "c.example.com"); err == nil {
 		t.Error("project proxy-c-example-com on another endpoint accepted")
 	}
 }

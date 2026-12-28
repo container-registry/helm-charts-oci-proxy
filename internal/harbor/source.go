@@ -100,6 +100,14 @@ func (s *Source) fresh() (*images.Mapping, bool) {
 	return s.current, !s.fetched.IsZero() && time.Since(s.fetched) < s.ttl
 }
 
+// Ready reports whether a read of Harbor has succeeded. Before that, hosts
+// Harbor proxies look unmapped.
+func (s *Source) Ready() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastGood != nil
+}
+
 // Invalidate makes the next Mapping call read Harbor again.
 func (s *Source) Invalidate() {
 	s.mu.Lock()

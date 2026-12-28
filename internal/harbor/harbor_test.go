@@ -249,7 +249,7 @@ func TestSourceConcurrentReadsShareOneFetch(t *testing.T) {
 func TestEnsureProxyCacheIdempotent(t *testing.T) {
 	f, c := newFake(t)
 	for range 2 {
-		if err := c.EnsureProxyCache(t.Context(), "registry.example.com:5000"); err != nil {
+		if _, err := c.EnsureProxyCache(t.Context(), "registry.example.com:5000"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -292,7 +292,9 @@ func (l *lineLog) Printf(f string, v ...any) {
 func TestProvisionerSkipsCloudRegistriesAndDedups(t *testing.T) {
 	f, c := newFake(t)
 	lg := &lineLog{}
-	p := NewProvisioner(t.Context(), c, NewSource(c, time.Minute, lg), ProvisionConfig{Allow: []string{"*"}}, lg)
+	src := NewSource(c, time.Minute, lg)
+	src.Mapping(t.Context())
+	p := NewProvisioner(t.Context(), c, src, ProvisionConfig{Allow: []string{"*"}}, lg)
 	p.Provision([]images.Unmapped{
 		{From: "123456789012.dkr.ecr.eu-central-1.amazonaws.com/app:1", Reason: images.ReasonNoMapping, Host: "123456789012.dkr.ecr.eu-central-1.amazonaws.com"},
 		{From: "example.azurecr.io/app:1", Reason: images.ReasonNoMapping, Host: "example.azurecr.io"},
@@ -338,10 +340,45 @@ func TestParseURL(t *testing.T) {
 // an ordinary registry, like eu.gcr.io.
 func TestEnsureProxyCacheGCR(t *testing.T) {
 	f, c := newFake(t)
-	if err := c.EnsureProxyCache(t.Context(), "gcr.io"); err != nil {
+	if _, err := c.EnsureProxyCache(t.Context(), "gcr.io"); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.registries[0]; r["type"] != "docker-registry" || r["url"] != "https://gcr.io" {
 		t.Errorf("registry %v", r)
+	}
+}
+
+// When the first mapping read fails, as when Harbor restarts with the proxy,
+// every Harbor-proxied host looks unmapped. Provisioning then created
+// duplicates such as proxy-quay-io next to the operator's quay-proxy, which
+// the lowest-id rule never uses.
+func TestProvisionerWaitsForAMappingRead(t *testing.T) {
+	f, c := newFake(t)
+	f.addProxy("quay-proxy", 2, 1, "https://quay.io")
+	lg := &lineLog{}
+	src := NewSource(c, time.Hour, lg)
+	f.down.Store(true)
+	if src.Mapping(t.Context()).Len() != 0 {
+		t.Fatal("mapping without a read")
+	}
+	f.down.Store(false)
+	p := NewProvisioner(t.Context(), c, src, ProvisionConfig{Allow: []string{"*"}}, lg)
+	p.Provision(unmappedHosts("quay.io"))
+	time.Sleep(200 * time.Millisecond)
+	if got := posts(f); len(got) != 0 {
+		t.Errorf("provisioned before the mapping was read: %v", got)
+	}
+}
+
+// A proxy cache that exists under another name is used, not duplicated.
+func TestEnsureProxyCacheUsesAnExistingProject(t *testing.T) {
+	f, c := newFake(t)
+	f.addProxy("quay-proxy", 2, 1, "https://quay.io")
+	project, err := c.EnsureProxyCache(t.Context(), "QUAY.io")
+	if err != nil || project != "quay-proxy" {
+		t.Errorf("project %q, err %v", project, err)
+	}
+	if got := posts(f); len(got) != 0 {
+		t.Errorf("created %v", got)
 	}
 }

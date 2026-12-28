@@ -217,21 +217,29 @@ func endpoint(host string) (typ, rawURL string) {
 	return "docker-registry", "https://" + host
 }
 
-// EnsureProxyCache creates the registry endpoint auto-<host> and the private
-// proxy cache project proxy-<host> on it. Either one existing already (HTTP
-// 409) is success only when it is the one this host needs: names are slugs,
-// and a.b, a-b and a:b share one.
-func (c *Client) EnsureProxyCache(ctx context.Context, host string) error {
+// EnsureProxyCache returns the proxy cache project for host. When none
+// exists, it creates the registry endpoint auto-<host> and the private proxy
+// cache project proxy-<host> on it. Either one existing already (HTTP 409)
+// is success only when it is the one this host needs: names are slugs, and
+// a.b, a-b and a:b share one.
+func (c *Client) EnsureProxyCache(ctx context.Context, host string) (string, error) {
+	existing, err := c.ProxyCaches(ctx)
+	if err != nil {
+		return "", err
+	}
+	if target, ok := existing[images.CanonicalHost(host)]; ok {
+		return strings.TrimPrefix(target, c.Host()+"/"), nil
+	}
 	regName, projName := "auto-"+Slug(host), "proxy-"+Slug(host)
 	typ, upstream := endpoint(host)
 	status, err := c.do(ctx, http.MethodPost, "/registries", nil,
 		map[string]any{"name": regName, "type": typ, "url": upstream, "insecure": false}, nil)
 	if err != nil && status != http.StatusConflict {
-		return err
+		return "", err
 	}
 	regs, err := list[registry](ctx, c, "/registries", url.Values{"q": {"name=" + regName}})
 	if err != nil {
-		return err
+		return "", err
 	}
 	var reg *registry
 	for i := range regs {
@@ -240,10 +248,10 @@ func (c *Client) EnsureProxyCache(ctx context.Context, host string) error {
 		}
 	}
 	if reg == nil {
-		return errors.New("harbor: registry endpoint " + regName + " not found after creating it")
+		return "", errors.New("harbor: registry endpoint " + regName + " not found after creating it")
 	}
 	if u, err := url.Parse(reg.URL); err != nil || images.CanonicalHost(u.Host) != images.CanonicalHost(host) {
-		return fmt.Errorf("harbor: registry endpoint %s exists for %s, not %s", regName, reg.URL, host)
+		return "", fmt.Errorf("harbor: registry endpoint %s exists for %s, not %s", regName, reg.URL, host)
 	}
 	status, err = c.do(ctx, http.MethodPost, "/projects", nil, map[string]any{
 		"project_name": projName,
@@ -251,19 +259,19 @@ func (c *Client) EnsureProxyCache(ctx context.Context, host string) error {
 		"metadata":     map[string]string{"public": "false", "max_upstream_conn": "-1"},
 	}, nil)
 	if err != nil && status != http.StatusConflict {
-		return err
+		return "", err
 	}
 	projects, err := list[project](ctx, c, "/projects", url.Values{"q": {"name=" + projName}})
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, p := range projects {
 		if p.Name == projName {
 			if p.RegistryID != reg.ID {
-				return fmt.Errorf("harbor: project %s exists on registry endpoint %d, not on %s", projName, p.RegistryID, regName)
+				return "", fmt.Errorf("harbor: project %s exists on registry endpoint %d, not on %s", projName, p.RegistryID, regName)
 			}
-			return nil
+			return projName, nil
 		}
 	}
-	return errors.New("harbor: project " + projName + " not found after creating it")
+	return "", errors.New("harbor: project " + projName + " not found after creating it")
 }

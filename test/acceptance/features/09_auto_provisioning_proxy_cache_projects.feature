@@ -69,6 +69,21 @@ Feature: 9. Auto-provisioning proxy cache projects
     And the log names "harbor.example.com: the Harbor this proxy maps to"
     And the log names "mirror.example.com: a mirror target"
 
+  # The failed first read is cached for IMAGE_MAPPING_TTL, so the second chart sees quay.io unmapped although
+  # Harbor proxies it; creating proxy-quay-io then would duplicate quay-proxy, which keeps the mapping.
+  Scenario: A failed first mapping read creates no duplicate of an existing proxy cache
+    Given Harbor has these proxy cache projects:
+      | project    | endpoint | type            | url             |
+      | quay-proxy | quay     | docker-registry | https://quay.io |
+    And Harbor is unreachable
+    And the proxy runs with Harbor administrator credentials and AUTO_PROVISION_PROXY_CACHE=true AUTO_PROVISION_HOSTS=quay.io IMAGE_MAPPING_TTL=600
+    When I fetch the manifest of "charts.example.com/fixtures/cloud" version "0.1.0"
+    And Harbor becomes reachable again
+    And I fetch the manifest of "charts.jetstack.io/cert-manager" version "1.17.1"
+    And I wait 2 seconds
+    Then Harbor has exactly 0 projects named "proxy-quay-io"
+    And Harbor has exactly 0 registry endpoints named "auto-quay-io"
+
   # The harness runs every proxy with ALLOW_PRIVATE_NETWORKS=true, because its upstreams are local. That
   # setting permits IP addresses and single-label hosts, so their refusal without it is covered by the
   # unit test TestProvisionerRefusesPrivateHosts; here they still need AUTO_PROVISION_HOSTS.

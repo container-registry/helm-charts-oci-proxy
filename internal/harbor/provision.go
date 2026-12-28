@@ -208,6 +208,11 @@ const maxLoggedRefusals = 10
 // mapping exists. It never blocks. Refused hosts are logged in one line per
 // call and are not tracked, so they cannot push allowed hosts out.
 func (p *Provisioner) Provision(unmapped []images.Unmapped) {
+	// Until Harbor was read once, its proxy caches look unmapped and would
+	// be created again under the auto names.
+	if p.src != nil && !p.src.Ready() {
+		return
+	}
 	seen := map[string]bool{}
 	var refused []string
 	for _, u := range unmapped {
@@ -291,13 +296,13 @@ func (p *Provisioner) work(ctx context.Context) {
 			return
 		case host := <-p.queue:
 			cctx, cancel := context.WithTimeout(ctx, provisionTimeout)
-			err := p.c.EnsureProxyCache(cctx, host)
+			project, err := p.c.EnsureProxyCache(cctx, host)
 			cancel()
 			if err != nil {
 				p.log.Printf("warning: creating the Harbor proxy cache proxy-%s for %s failed: %v", Slug(host), host, err)
 				continue
 			}
-			p.log.Printf("Harbor proxy cache proxy-%s for %s is in place", Slug(host), host)
+			p.log.Printf("Harbor proxy cache %s for %s is in place", project, host)
 			if p.src != nil {
 				p.src.Invalidate()
 			}

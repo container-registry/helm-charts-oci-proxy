@@ -771,6 +771,10 @@ upstream URL and the existing project is on that endpoint; otherwise it is logge
 `*.dkr.ecr.*.amazonaws.com` (Amazon ECR) or `*.azurecr.io` (Azure Container Registry) are skipped with a log
 line giving the reason; their images stay unmapped.
 
+Nothing is created until the proxy has read the mapping from Harbor once: while that read fails, every host
+Harbor already proxies looks unmapped. Before creating anything the proxy also reads Harbor's proxy cache
+projects again, and when one exists for the host, under any name, it is used instead.
+
 The new project is used from the next preparation of a chart. The chart pull that triggered the creation is
 served with that registry unmapped. Because the project is private, clusters need an `imagePullSecret` for it
 (see [chapter 11](#private-proxy-cache-projects-need-image-pull-secrets)).

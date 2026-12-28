@@ -307,7 +307,9 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
    `path.Match` patterns such as `quay.io,*.gcr.io`, required with auto-provisioning), and IP
    addresses and single-label hosts are refused unless `ALLOW_PRIVATE_NETWORKS=true`. An existing
    endpoint or project (409) is success only when it belongs to the same upstream, because names
-   are slugs (`a.b`, `a-b`, `a:b` share one). At most 2 workers, 64 queued hosts, 1024 remembered
+   are slugs (`a.b`, `a-b`, `a:b` share one). Amended: nothing is provisioned before the first successful
+   mapping read, and a host that already has a proxy cache project under any name is left alone, so a Harbor
+   that was down when the proxy started does not get `proxy-quay-io` next to the operator's `quay-proxy`. At most 2 workers, 64 queued hosts, 1024 remembered
    (amended: oldest forgotten in constant time; refused hosts are checked first, never remembered, and logged
    in one line per preparation naming at most ten, so a chart with many refused hosts cannot evict allowed
    ones or flood the log).

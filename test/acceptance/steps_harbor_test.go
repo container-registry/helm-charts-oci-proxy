@@ -93,6 +93,15 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 		return nil
 	}
 	sc.Step(`^Harbor (?:becomes|is) unreachable$`, unreachable)
+	sc.Step(`^Harbor becomes reachable again$`, func() error {
+		if w.fake == nil {
+			return errFakeOnly
+		}
+		w.fake.mu.Lock()
+		w.fake.down = false
+		w.fake.mu.Unlock()
+		return nil
+	})
 	sc.Step(`^the robot lists the project "([^"]*)" with a registry_id greater than 0$`, func(name string) error {
 		items, err := w.harbor.list("/api/v2.0/projects", w.harbor.robotUser, w.harbor.robotPass)
 		if err != nil {
