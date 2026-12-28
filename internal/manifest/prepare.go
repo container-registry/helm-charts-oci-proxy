@@ -22,6 +22,9 @@ func (m *Manifests) manifest(ctx context.Context, repo, target string) (*record,
 		return r, nil
 	}
 	if err := m.prepare(ctx, repo, target); err != nil {
+		if r := m.lookup(repo, target); r != nil && r.err == nil && !gone(err) {
+			return r, nil
+		}
 		return nil, err
 	}
 	// The flight just stored the record; with a short MANIFEST_CACHE_TTL it
@@ -34,17 +37,33 @@ func (m *Manifests) manifest(ctx context.Context, repo, target string) (*record,
 
 // current returns the prepared record of ref. A version whose record expired
 // is prepared again, so a changed upstream or image mapping reaches it after
-// MANIFEST_CACHE_TTL. A manifest digest resolves until the cleanup after it
-// expired, so a client that resolved the version just before still gets it.
+// MANIFEST_CACHE_TTL. If that fails other than with 404 or 403, the expired
+// record is served until the cleanup removes it, and the version is prepared
+// again only after INDEX_ERROR_CACHE_TTL. A manifest digest resolves until the
+// cleanup after it expired, so a client that resolved the version just before
+// still gets it.
 func (m *Manifests) current(repo, ref string) *record {
 	r := m.lookup(repo, ref)
 	if r == nil || r.err != nil {
 		return nil
 	}
-	if !strings.HasPrefix(ref, string(digest.SHA256)+":") && time.Now().After(r.expires) {
+	if strings.HasPrefix(ref, string(digest.SHA256)+":") {
+		return r
+	}
+	now := time.Now()
+	m.mu.RLock()
+	retry := r.retry
+	m.mu.RUnlock()
+	if now.After(r.expires) && !now.Before(retry) {
 		return nil
 	}
 	return r
+}
+
+// gone reports a failure that says the upstream no longer has the version, so
+// an expired record of it must not be served.
+func gone(err *errors.RegError) bool {
+	return err.Status == http.StatusNotFound || err.Status == http.StatusForbidden
 }
 
 // prepare runs prepareChart once per (repo, reference), however many requests
@@ -90,8 +109,10 @@ func (m *Manifests) prepare(ctx context.Context, repo, reference string) *errors
 			rerr = resultNotFound(repo, reference)
 		}
 		if rerr != nil {
-			if rerr.Status == http.StatusNotFound || rerr.Status == http.StatusForbidden {
+			if gone(rerr) {
 				m.fail(repo, reference, rerr)
+			} else if m.deferRetry(repo, reference) {
+				m.log.Printf("warning: serving the expired %s %s, preparing it again failed: %v", repo, reference, rerr)
 			}
 			return nil, rerr
 		}

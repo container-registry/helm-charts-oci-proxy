@@ -539,7 +539,12 @@ Where the implementation differs from the text above, and why:
 - **Manifest expiry.** A prepared version was served until the first cleanup tick (every 60 s) after
   `MANIFEST_CACHE_TTL`, and a "v"-toggled alias kept an expired record alive, so a mapping change did not reach a
   version after `IMAGE_MAPPING_TTL` plus `MANIFEST_CACHE_TTL`. Version references are now prepared again once
-  expired; a manifest digest still resolves until cleanup. `Config.CacheTTL` zero means 60 s.
+  expired; a manifest digest still resolves until cleanup. `Config.CacheTTL` zero means 60 s. Without image
+  rewriting that is a change too, so a refresh that fails is not passed on: an upstream 5xx, timeout or refused
+  slot serves the expired record until the cleanup removes it, as before, and the next refresh waits
+  `INDEX_ERROR_CACHE_TTL` (`record.retry`), so an outage does not cost one upstream request per pull. A 404, 410
+  or 403 replaces the record: the upstream withdrew the version, and before this change the same answer followed
+  the next cleanup.
 - **Config.** `HARBOR_URL` must be `http(s)://host[:port]`, its host a name with a dot or a port, `localhost` or an
   IPv4 address (it starts every Harbor target), and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
   without credentials `GET /registries` always fails. `PREWARM_CONCURRENCY` is capped at 256.
