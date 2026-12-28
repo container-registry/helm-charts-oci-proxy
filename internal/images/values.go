@@ -549,9 +549,11 @@ func (s *scanner) finish() {
 			return
 		}
 	}
+	seen := map[string]bool{}
 	for _, n := range s.registryMaps {
 		for _, p := range s.keyPaths(n) {
-			if p != "" && !slices.Contains(s.layout.Registries, p) {
+			if p != "" && !seen[p] {
+				seen[p] = true
 				s.layout.Registries = append(s.layout.Registries, p)
 			}
 		}
@@ -757,7 +759,13 @@ type edit struct {
 type source struct {
 	b          []byte
 	lineStarts []int
+	// marks holds, per line longer than markEvery characters, the byte
+	// offset of every markEvery-th character, so that finding a column
+	// decodes at most markEvery characters however long the line is.
+	marks map[int][]int
 }
+
+const markEvery = 256
 
 func newSource(b []byte) *source {
 	starts := []int{0}
@@ -785,14 +793,9 @@ func (s *source) valueOffset(n *yaml.Node) (int, bool) {
 	if n.Line < 1 || n.Line > len(s.lineStarts) {
 		return 0, false
 	}
-	off := s.lineStarts[n.Line-1]
-	// yaml.v3 counts columns in characters, not bytes.
-	for c := 1; c < n.Column; c++ {
-		if off >= len(s.b) {
-			return 0, false
-		}
-		_, size := utf8.DecodeRune(s.b[off:])
-		off += size
+	off, ok := s.column(n.Line-1, n.Column-1)
+	if !ok {
+		return 0, false
 	}
 	for off < len(s.b) && (s.b[off] == '&' || s.b[off] == '!') {
 		for off < len(s.b) && s.b[off] != ' ' && s.b[off] != '\t' {
@@ -806,6 +809,53 @@ func (s *source) valueOffset(n *yaml.Node) (int, bool) {
 		off++
 	}
 	return off, off <= len(s.b)
+}
+
+// column returns the byte offset of character col of line i, counted from 0;
+// yaml.v3 counts columns in characters, not bytes.
+func (s *source) column(i, col int) (int, bool) {
+	off := s.lineStarts[i]
+	if col >= markEvery {
+		marks := s.lineMarks(i)
+		k := min(col/markEvery, len(marks))
+		if k > 0 {
+			off = marks[k-1]
+			col -= k * markEvery
+		}
+	}
+	for ; col > 0; col-- {
+		if off >= len(s.b) {
+			return 0, false
+		}
+		_, size := utf8.DecodeRune(s.b[off:])
+		off += size
+	}
+	return off, true
+}
+
+// lineMarks returns the offsets of characters markEvery, 2*markEvery, ...
+// of line i, decoding the line once.
+func (s *source) lineMarks(i int) []int {
+	if m, ok := s.marks[i]; ok {
+		return m
+	}
+	end := len(s.b)
+	if i+1 < len(s.lineStarts) {
+		end = s.lineStarts[i+1]
+	}
+	var marks []int
+	for off, c := s.lineStarts[i], 0; off < end; c++ {
+		if c > 0 && c%markEvery == 0 {
+			marks = append(marks, off)
+		}
+		_, size := utf8.DecodeRune(s.b[off:])
+		off += size
+	}
+	if s.marks == nil {
+		s.marks = map[int][]int{}
+	}
+	s.marks[i] = marks
+	return marks
 }
 
 // locate sets the offset of an edit and checks that the source holds the

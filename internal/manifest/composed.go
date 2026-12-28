@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -176,18 +178,71 @@ func (e composedError) Error() string {
 	return "image maps get their registry from another chart: " + strings.Join(slices.Sorted(maps.Keys(e.keys)), ", ")
 }
 
-// annotationWorkBudget bounds the bytes searched by the images annotation
-// check of one chart; real charts need well under 1%.
+// annotationWorkBudget bounds the work of the images annotation check of one
+// chart, in bytes searched; real charts need well under 1%.
 const annotationWorkBudget = 256 << 20
+
+// annotationStepCost is what selecting the values of an annotation costs per
+// finding or key prefix it looks at, in bytes searched: about the same time.
+const annotationStepCost = 32
+
+// annotationWork counts the work of the images annotation check.
+type annotationWork struct {
+	ctx context.Context
+	n   int
+}
+
+func (w *annotationWork) spend(n int) error {
+	before := w.n
+	w.n += n
+	if w.n > annotationWorkBudget {
+		return fmt.Errorf("checking the images annotations exceeds its work budget of %d bytes", annotationWorkBudget)
+	}
+	if w.n>>16 != before>>16 {
+		return w.ctx.Err()
+	}
+	return nil
+}
 
 // annotationCheck is the images annotation of chart directory dir as
 // published and as rewritten.
 type annotationCheck struct{ dir, before, after string }
 
+// valuesIndex holds the indexes of the values findings by chart directory,
+// and by chart directory and the first key of each of their paths.
+type valuesIndex struct {
+	byDir   map[string][]int
+	byFirst map[string]map[string][]int
+	// picked marks the findings valuesOf selected in its call number pass.
+	picked []int
+	pass   int
+}
+
+func (r *rewriteResult) valuesIndex() valuesIndex {
+	ix := valuesIndex{byDir: map[string][]int{}, byFirst: map[string]map[string][]int{}, picked: make([]int, len(r.values))}
+	for i, f := range r.values {
+		ix.byDir[f.Dir] = append(ix.byDir[f.Dir], i)
+		first := ix.byFirst[f.Dir]
+		if first == nil {
+			first = map[string][]int{}
+			ix.byFirst[f.Dir] = first
+		}
+		var seen []string
+		for _, p := range f.Paths {
+			k, _, _ := strings.Cut(p, ".")
+			if !slices.Contains(seen, k) {
+				seen = append(seen, k)
+				first[k] = append(first[k], i)
+			}
+		}
+	}
+	return ix
+}
+
 // valuesOf returns the values findings that decide what chart directory dir
 // renders: its own, and those of its parents under the keys Helm passes to
 // it, which override its values, and under global.
-func (r *rewriteResult) valuesOf(dir string) []images.Finding {
+func (r *rewriteResult) valuesOf(ix *valuesIndex, dir string, w *annotationWork) ([]images.Finding, error) {
 	prefixes := map[string][]string{dir: {""}}
 	for d := dir; ; {
 		parent, base, ok := splitSubchart(d)
@@ -198,7 +253,12 @@ func (r *rewriteResult) valuesOf(dir string) []images.Finding {
 		if l := r.layouts[d]; l != nil && l.name != "" {
 			name = l.name
 		}
-		for _, k := range r.layouts[parent].keys(name) {
+		keys := r.layouts[parent].keys(name)
+		// Aliases multiply the prefixes at every level.
+		if err := w.spend(annotationStepCost * (len(keys)*len(prefixes[d]) + 1)); err != nil {
+			return nil, err
+		}
+		for _, k := range keys {
 			for _, p := range prefixes[d] {
 				prefixes[parent] = append(prefixes[parent], k+"."+p)
 			}
@@ -207,17 +267,37 @@ func (r *rewriteResult) valuesOf(dir string) []images.Finding {
 		prefixes[parent] = append(prefixes[parent], "global.")
 		d = parent
 	}
-	var out []images.Finding
-	for _, f := range r.values {
-		ps, ok := prefixes[f.Dir]
-		if !ok {
+	ix.pass++
+	idx := slices.Clone(ix.byDir[dir])
+	for _, i := range idx {
+		ix.picked[i] = ix.pass
+	}
+	if err := w.spend(annotationStepCost * len(idx)); err != nil {
+		return nil, err
+	}
+	for d, ps := range prefixes {
+		if d == dir {
 			continue
 		}
-		if f.Dir == dir || slices.ContainsFunc(f.Paths, func(p string) bool {
-			return slices.ContainsFunc(ps, func(pre string) bool { return strings.HasPrefix(p+".", pre) })
-		}) {
-			out = append(out, f)
+		for _, pre := range ps {
+			k, _, _ := strings.Cut(pre, ".")
+			for _, i := range ix.byFirst[d][k] {
+				if err := w.spend(annotationStepCost); err != nil {
+					return nil, err
+				}
+				if ix.picked[i] != ix.pass && slices.ContainsFunc(r.values[i].Paths, func(p string) bool {
+					return strings.HasPrefix(p, pre) || p == pre[:len(pre)-1]
+				}) {
+					ix.picked[i] = ix.pass
+					idx = append(idx, i)
+				}
+			}
 		}
 	}
-	return out
+	slices.Sort(idx)
+	out := make([]images.Finding, len(idx))
+	for j, i := range idx {
+		out[j] = r.values[i]
+	}
+	return out, nil
 }
