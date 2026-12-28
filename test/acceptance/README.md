@@ -15,7 +15,7 @@ ACCEPTANCE_TAGS='@harbor' go test -tags acceptance ./test/acceptance/
 ```
 
 The files carry the `acceptance` build tag, like the existing `integration` tag, so `go test ./...`
-(`task app:test`, CI) does not run it. godog runs in strict mode: undefined
+(`task app:test`) does not run it. CI runs the hermetic scenarios in `acceptance.yml`. godog runs in strict mode: undefined
 or pending steps fail. Tags come from `-godog.tags`, else `ACCEPTANCE_TAGS`, else
 `~@network && ~@harbor`. `task app:acceptance` always passes `-godog.tags`, so with Task set `TAGS=...`
 instead of `ACCEPTANCE_TAGS`. `ACCEPTANCE_KEEP=1` keeps the scratch directories.
