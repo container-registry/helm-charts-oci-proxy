@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.1.0](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.0.1...v2.1.0) (2026-12-28)
+
+
+### Features
+
+* map image repository prefixes and refine pre-warming ([#149](https://github.com/container-registry/helm-charts-oci-proxy/issues/149)) ([7f51c8b](https://github.com/container-registry/helm-charts-oci-proxy/commit/7f51c8b2a8a1e1408629e585af1bdaab0acc18d2))
+* rewrite chart image references to registry mirrors ([#137](https://github.com/container-registry/helm-charts-oci-proxy/issues/137)) ([b2c9bc4](https://github.com/container-registry/helm-charts-oci-proxy/commit/b2c9bc4eb36905df35db1ac5f9a96a2f01afcc66))
+
+
+### Bug Fixes
+
+* **deps:** bump github.com/klauspost/compress from 1.19.2 to 1.20.2 ([#142](https://github.com/container-registry/helm-charts-oci-proxy/issues/142)) ([1309994](https://github.com/container-registry/helm-charts-oci-proxy/commit/1309994ff2c48aaa56a9a6e16b279a1cc62d8e67))
+* **deps:** bump golang.org/x/sync from 0.24.0 to 0.25.0 in the go-dependencies group across 1 directory ([#131](https://github.com/container-registry/helm-charts-oci-proxy/issues/131)) ([4fe6f24](https://github.com/container-registry/helm-charts-oci-proxy/commit/4fe6f241adb8661114ba30f03e27af22cde49df0))
+* **deps:** bump helm.sh/helm/v3 from 3.22.1 to 3.22.2 in the go-dependencies group ([#143](https://github.com/container-registry/helm-charts-oci-proxy/issues/143)) ([470bed8](https://github.com/container-registry/helm-charts-oci-proxy/commit/470bed836d65ba1950599248819152a6818dbc38))
+
 ## [2.0.1](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.0.0...v2.0.1) (2026-11-02)
 
 
