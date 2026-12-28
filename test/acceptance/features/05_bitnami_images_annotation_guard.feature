@@ -41,6 +41,14 @@ Feature: 5. Bitnami charts and the images annotation guard
     Then the manifest annotation "artifacthub.io/images" contains "harbor.example.com/dockerhub-proxy/bitnami/nginx:1.27.3-debian-12-r0"
     And the manifest annotation "artifacthub.io/images" does not contain "docker.io/bitnami/"
 
+  Scenario: Images.lock names the same registries as the rest of the chart and keeps its digests
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy
+    When I pull "charts.example.com/fixtures/annotated" version "0.1.0" through the proxy
+    Then the pulled chart's "Images.lock" differs from the upstream file only on 1 lines, all matching "image: "
+    And the pulled chart's "Images.lock" contains the line "image: harbor.example.com/dockerhub-proxy/bitnami/nginx:1.27.3-debian-12-r0"
+    When I pull "charts.example.com/fixtures/umbrella" version "0.1.0" through the proxy
+    Then the pulled chart's "charts/sub/Images.lock" contains the line "image: harbor.example.com/quay-proxy/org/sub:2"
+
   Scenario: Charts without an images annotation are not given one
     Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=quay.io=harbor.example.com/quay-proxy
     When I pull "charts.jetstack.io/cert-manager" version "1.17.1" through the proxy

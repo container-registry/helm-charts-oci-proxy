@@ -13,8 +13,8 @@ through a pull-through cache (a Harbor proxy cache project, or any registry mirr
 names), keeps the chart's `images` annotation consistent, and optionally warms the cache.
 
 Non-goals for v1: copying image blobs itself (Harbor does that), air-gap bundles (charts-syncer
-wrap/unwrap), signing, scanning, `helm template` render-based discovery, `Images.lock`, adding an
-`images` annotation to charts that have none.
+wrap/unwrap), signing, scanning, `helm template` render-based discovery, `Images.lock` (superseded by
+decision 24: an existing one is rewritten), adding an `images` annotation to charts that have none.
 
 ## What we take from prior art
 
@@ -393,7 +393,7 @@ such as longhorn, jaeger, nats) and 11 are not discovered (template literals and
 gatekeeper, opentelemetry-ebpf).
 
 Not done, by decision: rendering in the request path, container arguments, ConfigMap and CRD fields,
-`Images.lock`, `version`/`sha` aliases, `enabled` pruning, fuzzy candidates checked with HEAD, and registry
+`Images.lock` (superseded by decision 24), `version`/`sha` aliases, `enabled` pruning, fuzzy candidates checked with HEAD, and registry
 defaults hard-coded in templates (oauth2-proxy, longhorn, traefik).
 
 ## Decisions (2026-12-17): registries from another chart
@@ -480,6 +480,17 @@ Decision 21 changed it.
     A chart author controls keys and repetitions, so an entry has at most 8 paths, a path at most 256 bytes, and all
     paths of a chart at most 64 KiB of JSON (kube-prometheus-stack needs about 1 KB); registries refuse
     manifests of a few MiB. Paths beyond a bound are dropped, not entries, and computing them never fails a rewrite.
+
+24. **An `Images.lock` a chart ships is rewritten**, which supersedes the non-goal and the "Not done" entry above. Left
+    alone it still lists the upstream registries, so `dt` and charts-syncer, run on a chart pulled from the proxy, reach
+    past the mirror and find a lock that disagrees with the rewritten `images` annotation. Format, read from dt at
+    `12c6d8e` (2026-10-21, `imagelock`): `apiVersion: v0`, `kind: ImagesLock`, `metadata`, `chart`, and `images`, a list
+    of `{name, image, chart, digests: [{digest, arch}], aliases}`; dt's own relocation changes only `images[].image`. The
+    proxy splices the same field with the mapping of the annotations, in every chart directory, and requires the `kind`.
+    Digests are content addresses and stay. The file has its own work budget and Helm's per-file size limit; a larger one
+    is copied unread. Helm never loads it, so a lock that does not parse, exceeds a limit or makes the code panic is
+    served as published with a log line and does not cost the chart its rewritten values. The proxy never creates one:
+    it would have to resolve digests upstream. Bytes on a blob GET come from the stored splices, as for the other files.
 
 ## Memory check (2026-12-20)
 

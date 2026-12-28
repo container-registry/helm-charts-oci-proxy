@@ -676,14 +676,14 @@ func (u *upstream) remove() {
 }
 
 // rewritable reports whether image rewriting may change an archive entry: the
-// Chart.yaml or values.yaml of the chart's top directory or of a subchart
+// Chart.yaml, values.yaml or Images.lock of the chart's top directory or of a subchart
 // directory, <top>/[charts/<x>/]*, the directories the proxy rewrites.
 func rewritable(name string) bool {
 	parts := strings.Split(name, "/")
 	if len(parts) < 2 || len(parts)%2 != 0 {
 		return false
 	}
-	if base := parts[len(parts)-1]; base != "Chart.yaml" && base != "values.yaml" {
+	if base := parts[len(parts)-1]; base != "Chart.yaml" && base != "values.yaml" && base != "Images.lock" {
 		return false
 	}
 	for i := 1; i < len(parts)-1; i += 2 {
@@ -696,8 +696,8 @@ func rewritable(name string) bool {
 
 // sameUnrewrittenFiles reports how a rewritten chart differs from the
 // upstream beyond what image rewriting may change: another entry list, a
-// changed entry other than a chart directory's Chart.yaml and values.yaml
-// files, or an entry whose type or link target changed.
+// changed entry other than a chart directory's Chart.yaml, values.yaml and
+// Images.lock files, or an entry whose type or link target changed.
 func sameUnrewrittenFiles(upstream, served []byte) error {
 	up, err := archiveEntries(upstream)
 	if err != nil {

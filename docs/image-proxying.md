@@ -60,8 +60,8 @@ When `REWRITE_IMAGES=true`, every chart version the proxy prepares goes through 
    into it. Hosts are compared lowercased and without trailing dots, so `QUAY.IO./x` uses the `quay.io` entry.
 3. **Rewrite.** For every mapped reference the proxy replaces only the registry part of the original text, in
    place. The repository path, tag and digest stay unchanged, and comments, blank lines and formatting of
-   `values.yaml` stay as they were. An `images` annotation in `Chart.yaml` is rewritten with the same mapping. The
-   served OCI manifest gets two annotations that list what was rewritten and what was not.
+   `values.yaml` stay as they were. An `images` annotation in `Chart.yaml` and an `Images.lock` are rewritten with
+   the same mapping. The served OCI manifest gets two annotations that list what was rewritten and what was not.
 4. **Pre-warm (optional).** After the chart is served, the proxy requests the rewritten image manifests (and
    optionally blobs) through the targets, so the cache is filled before the first install.
 
@@ -343,7 +343,7 @@ chart states. When one place of a chart states the tag and another leaves it out
 `values.yaml` starts with the subchart's directory, as in `charts/grafana:image.repository`; to override it from the
 parent chart, replace that prefix with the name or alias of the dependency: `--set grafana.image.repository=...`. A
 reference that occurs in several places is still one entry and lists them all, one per YAML alias that uses it. An
-entry has no `paths` when the reference is only in an annotation of `Chart.yaml`. An entry lists at most 8 paths, a path of more
+entry has no `paths` when the reference is only in an annotation of `Chart.yaml` or in `Images.lock`. An entry lists at most 8 paths, a path of more
 than 256 bytes is left out, and all paths of a chart together take at most 64 KiB; beyond that paths are dropped,
 never entries.
 
@@ -479,6 +479,13 @@ Error: execution error at (valkey/templates/NOTES.txt:214:4):
 
 The proxy rewrites the `images` annotation with the same mapping as `values.yaml`, so rendered images and the
 annotation match again. Charts without an `images` annotation are not given one.
+
+A chart can also ship an `Images.lock`, which Distribution Tooling for Helm (`dt`) and charts-syncer write: the images
+of the chart with a digest per platform. The proxy rewrites the `image` of each entry with the same mapping, in the
+chart and in its subcharts under `charts/`, and changes nothing else in the file; the digests stay valid because the
+mirror serves the same content. Its images are listed in `rewritten` and `unmapped` and are pre-warmed like the others.
+Helm does not read the file. One that cannot be rewritten is served as published and logged, and the rest of the chart
+is still rewritten. A chart without the file is not given one.
 
 When the annotation cannot be rewritten in place (a folded block, a double-quoted string with escapes, text that is
 not a YAML list), an image that the annotation lists and `values.yaml` rewrites would no longer match. The same holds

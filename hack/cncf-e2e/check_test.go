@@ -76,10 +76,10 @@ func tgz(t *testing.T, files map[string]string) []byte {
 }
 
 // A chart with rewritten images may differ from the upstream only in
-// Chart.yaml and values.yaml files.
+// Chart.yaml, values.yaml and Images.lock files.
 func TestSameUnrewrittenFiles(t *testing.T) {
-	up := tgz(t, map[string]string{"c/Chart.yaml": "a", "c/values.yaml": "image: quay.io/x:1", "c/templates/d.yaml": "t", "c/charts/s/values.yaml": "v"})
-	ok := tgz(t, map[string]string{"c/Chart.yaml": "b", "c/values.yaml": "image: h.example.com/q/x:1", "c/templates/d.yaml": "t", "c/charts/s/values.yaml": "w"})
+	up := tgz(t, map[string]string{"c/Chart.yaml": "a", "c/values.yaml": "image: quay.io/x:1", "c/templates/d.yaml": "t", "c/charts/s/values.yaml": "v", "c/Images.lock": "l", "c/charts/s/Images.lock": "l"})
+	ok := tgz(t, map[string]string{"c/Chart.yaml": "b", "c/values.yaml": "image: h.example.com/q/x:1", "c/templates/d.yaml": "t", "c/charts/s/values.yaml": "w", "c/Images.lock": "m", "c/charts/s/Images.lock": "m"})
 	if err := sameUnrewrittenFiles(up, ok); err != nil {
 		t.Errorf("rewritten values and Chart.yaml: %v", err)
 	}
@@ -98,13 +98,13 @@ func TestSameUnrewrittenFiles(t *testing.T) {
 // Only a chart directory's own Chart.yaml and values.yaml are rewritten;
 // one under templates/ or files/ must stay as published.
 func TestSameUnrewrittenFiles_OnlyChartDirFiles(t *testing.T) {
-	up := tgz(t, map[string]string{"c/templates/values.yaml": "a", "c/files/Chart.yaml": "a", "c/charts/values.yaml": "a", "c/charts/s/charts/t/values.yaml": "a"})
-	got := tgz(t, map[string]string{"c/templates/values.yaml": "b", "c/files/Chart.yaml": "b", "c/charts/values.yaml": "b", "c/charts/s/charts/t/values.yaml": "b"})
+	up := tgz(t, map[string]string{"c/templates/values.yaml": "a", "c/files/Chart.yaml": "a", "c/files/Images.lock": "a", "c/charts/values.yaml": "a", "c/charts/s/charts/t/values.yaml": "a"})
+	got := tgz(t, map[string]string{"c/templates/values.yaml": "b", "c/files/Chart.yaml": "b", "c/files/Images.lock": "b", "c/charts/values.yaml": "b", "c/charts/s/charts/t/values.yaml": "b"})
 	err := sameUnrewrittenFiles(up, got)
 	if err == nil {
 		t.Fatal("changed files outside chart directories passed")
 	}
-	for _, want := range []string{"changed c/templates/values.yaml", "changed c/files/Chart.yaml", "changed c/charts/values.yaml"} {
+	for _, want := range []string{"changed c/templates/values.yaml", "changed c/files/Chart.yaml", "changed c/files/Images.lock", "changed c/charts/values.yaml"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}

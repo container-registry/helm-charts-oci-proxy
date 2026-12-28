@@ -27,6 +27,9 @@ type Logger interface {
 // rewriteValues is images.RewriteValues; tests replace it to inject failures.
 var rewriteValues = images.RewriteValues
 
+// rewriteLock is images.RewriteLock, replaceable for the same reason.
+var rewriteLock = images.RewriteLock
+
 // rewritePlan is what a chart archive is rewritten with. The zero plan
 // rewrites nothing.
 type rewritePlan struct {
@@ -381,8 +384,8 @@ func (r rewriteResult) dropped() []images.Unmapped {
 // rewriteChart copies the chart archive src to dst with the dependency
 // repositories of the chart's own Chart.yaml pointed at plan.proxyHost (a
 // subchart's charts/<x>/Chart.yaml keeps its dependencies), and with the image
-// registries of every chart directory's values.yaml and images annotations
-// rewritten by plan.images.
+// registries of every chart directory's values.yaml, images annotations and
+// Images.lock rewritten by plan.images.
 func rewriteChart(ctx context.Context, dst io.Writer, src io.Reader, plan rewritePlan, log Logger) (rewriteResult, error) {
 	res := rewriteResult{replace: map[int][]images.Splice{}, appVersions: map[string]string{}, layouts: map[string]*chartLayout{}}
 	err := copyArchive(dst, src, func(i int, hd *tar.Header, r io.Reader) (io.Reader, int64, error) {
@@ -489,6 +492,15 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 			return err
 		})
 		return out, err
+	case file == "Images.lock" && plan.images != nil && isChartDir(dir):
+		if hd.Size > loader.MaxDecompressedFileSize {
+			return nil, nil
+		}
+		data, err := readEntry(hd, r)
+		if err != nil {
+			return nil, err
+		}
+		return rewriteLockEntry(ctx, res, i, hd.Name, chartDir, data, *plan.images, log)
 	case plan.images != nil && strings.HasSuffix(file, ".tgz") && path.Base(dir) == "charts" && isChartDir(path.Dir(dir)):
 		res.findings = append(res.findings, images.Finding{Dir: chartDir, Base: hd.Name, Reason: images.ReasonNestedArchive})
 		// chartDir is the charts directory here; the archive belongs to its parent.
@@ -525,6 +537,37 @@ func rewriteValuesEntry(ctx context.Context, res *rewriteResult, i int, name, ch
 		return nil, err
 	}
 	res.replace[i] = splices
+	return out, nil
+}
+
+// rewriteLockEntry rewrites the images of Images.lock entry i and records its
+// splices and findings in res. Helm does not read the file, so one that cannot
+// be rewritten is served as published and costs the chart nothing else.
+func rewriteLockEntry(ctx context.Context, res *rewriteResult, i int, name, chartDir string, data []byte, opt images.Options, log Logger) ([]byte, error) {
+	var splices []images.Splice
+	var found []images.Finding
+	out := data
+	err := guardImages(log, func() (err error) {
+		if splices, found, err = rewriteLock(ctx, data, chartDir, opt); err != nil {
+			return err
+		}
+		out = images.Apply(data, splices)
+		if err := withinFileLimit(name, out); err != nil {
+			return err
+		}
+		return stillParses(name, out, splices)
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		log.Printf("warning: %s is served with its images unchanged: %v", name, err)
+		return data, nil
+	}
+	res.findings = append(res.findings, found...)
+	if len(splices) > 0 {
+		res.replace[i] = splices
+	}
 	return out, nil
 }
 

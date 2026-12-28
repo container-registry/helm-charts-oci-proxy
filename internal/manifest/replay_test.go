@@ -121,6 +121,12 @@ func randomReplayChart(r *rand.Rand) (entries []replayEntry, implicit bool) {
 		{name: "demo/charts/sub/Chart.yaml", data: "apiVersion: v2\nname: sub\nversion: 0.1.0\n"},
 		{name: "demo/charts/sub/values.yaml", data: values[r.IntN(len(values))] + padding(r, sizes[r.IntN(len(sizes))])},
 	}
+	for _, name := range []string{"demo/Images.lock", "demo/charts/sub/Images.lock"} {
+		if r.IntN(2) == 0 {
+			lock := padding(r, sizes[r.IntN(len(sizes))]) + lockOf([]string{"quay.io/org/a:1", "gcr.io/x/y:1"}[r.IntN(2)])
+			entries = append(entries, replayEntry{name: name, data: lock})
+		}
+	}
 	if r.IntN(2) == 0 {
 		entries = append(entries, replayEntry{name: "demo/charts/link/values.yaml", flag: tar.TypeSymlink, size: int64(r.IntN(100))})
 	}
@@ -211,6 +217,11 @@ func TestReplayReproducesPreparation_Cases(t *testing.T) {
 		"zero-length splice at the end of an entry": {implicit: true, entries: []replayEntry{
 			{name: "demo/Chart.yaml", data: "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
 			{name: "demo/values.yaml", data: "{repository: nginx, registry: !!str\n/foo}\n#c"},
+		}},
+		"Images.lock of the chart and a subchart": {entries: []replayEntry{
+			{name: "demo/Chart.yaml", data: "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
+			{name: "demo/Images.lock", data: padding(r, 72<<10) + lockOf("quay.io/org/top:1")},
+			{name: "demo/charts/sub/Images.lock", data: lockOf("docker.io/org/sub:1") + padding(r, 72<<10)},
 		}},
 		"header-only entries named like chart files": {entries: []replayEntry{
 			{name: "demo/Chart.yaml", data: "apiVersion: v2\nname: demo\nversion: 1.0.0\n"},
