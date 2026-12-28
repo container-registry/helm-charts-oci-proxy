@@ -37,7 +37,7 @@ packages — split such changes into separate PRs.
    PR per package: `chore: release helm-charts-oci-proxy X.Y.Z` (app) and
    `chore(chart): release chart X.Y.Z`.
 2. Merging the **app** release PR tags `vX.Y.Z` and triggers, inside `release-please.yml`:
-   - `publish-image` — multi-arch (amd64/arm64) image `library/helm-charts-oci-proxy:vX.Y.Z`
+   - `publish-image` — multi-arch (amd64/arm64/armv7) image `library/helm-charts-oci-proxy:vX.Y.Z`
      + `latest`, cosign-signed, SPDX SBOM attested;
    - `publish-binaries` — cross-compiled tarballs + `checksums.txt` uploaded to the GitHub
      release;
