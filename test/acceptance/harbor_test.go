@@ -337,6 +337,9 @@ func (h *fakeHarbor) registryByID(id int) *hRegistry {
 	return nil
 }
 
+// harborProjectName is Harbor's project name rule (src/pkg/project/manager.go).
+var harborProjectName = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+
 var harborRegistryTypes = map[string]bool{
 	"docker-hub": true, "github-ghcr": true, "google-gcr": true, "docker-registry": true, "quay": true,
 	"harbor": true, "aws-ecr": true, "azure-acr": true, "gitlab": true, "jfrog-artifactory": true,
@@ -354,6 +357,10 @@ func (h *fakeHarbor) createRegistry(w http.ResponseWriter, r *http.Request) {
 	var req hRegistry
 	if err := json.Unmarshal(body, &req); err != nil || req.Name == "" || req.URL == "" || !harborRegistryTypes[req.Type] {
 		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid registry: "+string(body))
+		return
+	}
+	if len(req.Name) > 64 {
+		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "the max length of name is 64")
 		return
 	}
 	h.mu.Lock()
@@ -388,6 +395,10 @@ func (h *fakeHarbor) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.Unmarshal(body, &req); err != nil || req.ProjectName == "" {
 		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid project: "+string(body))
+		return
+	}
+	if len(req.ProjectName) > 255 || !harborProjectName.MatchString(req.ProjectName) {
+		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "project name is not in lower case or contains illegal characters")
 		return
 	}
 	h.mu.Lock()

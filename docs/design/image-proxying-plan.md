@@ -300,7 +300,9 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
 6. Counters count image references: `images_rewritten`, `images_unmapped`,
    `image_rewrite_failures`, `prewarm_requests`, `prewarm_failures`, `prewarm_dropped`.
 7. Auto-provision names the Harbor endpoint `auto-<host>` and the project `proxy-<host>` (host
-   with `.` and `:` replaced by `-`). Projects are private. ECR (`*.dkr.ecr.*.amazonaws.com`) and
+   with `.` and `:` replaced by `-`; amended: the host is lowercased and loses trailing dots first, and a slug
+   that breaks Harbor's project name regex or the 64-byte endpoint name limit becomes the host's alphanumeric
+   words, shortened, plus 8 hex digits of its SHA-256). Projects are private. ECR (`*.dkr.ecr.*.amazonaws.com`) and
    ACR (`*.azurecr.io`) are skipped. A new project is used from the next chart prepare.
    Amended after the architecture review: hosts come from chart values anyone can publish, so a
    host gets a proxy cache only when it matches `AUTO_PROVISION_HOSTS` (operator allowlist of

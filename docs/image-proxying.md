@@ -762,8 +762,13 @@ For an allowed upstream host without a mapping, the proxy creates:
 - a private proxy cache project named `proxy-<host>` on that endpoint, with `max_upstream_conn` set to `-1`
   (unlimited).
 
-In both names `.` and `:` in the host are replaced by `-`: `quay.io` gives `auto-quay-io` and `proxy-quay-io`,
-`registry.example.com:5000` gives `auto-registry-example-com-5000` and `proxy-registry-example-com-5000`.
+The host is lowercased and loses trailing dots first, so `QUAY.IO.` gets the endpoint and names of `quay.io`. In
+both names `.` and `:` in the host are replaced by `-`: `quay.io` gives `auto-quay-io` and `proxy-quay-io`,
+`registry.example.com:5000` gives `auto-registry-example-com-5000` and `proxy-registry-example-com-5000`. When that
+would break Harbor's name rules (a project name is lowercase letters and digits separated by single `.`, `_` or
+`-`; an endpoint name has at most 64 characters), as for an `xn--` label, a doubled hyphen or a host longer than
+59 characters, the name is the host's letters and digits joined by `-`, shortened, and the first 8 hex digits of
+the host's SHA-256: `xn--bcher-kva.ch` gives `auto-xn-bcher-kva-ch-96765cb7` and `proxy-xn-bcher-kva-ch-96765cb7`.
 
 A conflict (the endpoint or project already exists, HTTP 409) is success when the existing endpoint has the same
 upstream URL and the existing project is on that endpoint; otherwise it is logged as a failure, since

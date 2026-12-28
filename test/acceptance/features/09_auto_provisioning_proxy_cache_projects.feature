@@ -50,6 +50,14 @@ Feature: 9. Auto-provisioning proxy cache projects
       | auto-gcr-io                    | docker-registry | proxy-gcr-io                    |
       | auto-registry-example-com-5000 | docker-registry | proxy-registry-example-com-5000 |
 
+  Scenario: A trailing dot is dropped, and a host whose slug breaks Harbor's name rules gets a hashed name
+    Given the proxy runs with Harbor administrator credentials and AUTO_PROVISION_PROXY_CACHE=true AUTO_PROVISION_HOSTS=quay.io,*.ch
+    When I fetch the manifest of "charts.example.com/fixtures/names" version "0.1.0"
+    Then within 10 seconds Harbor has a project "proxy-quay-io" with a registry_id greater than 0 and metadata.public "false"
+    And Harbor has a registry endpoint "auto-quay-io" of type "docker-registry" with the URL "https://quay.io"
+    And within 10 seconds Harbor has a project "proxy-xn-bcher-kva-ch-96765cb7" with a registry_id greater than 0 and metadata.public "false"
+    And Harbor has a registry endpoint "auto-xn-bcher-kva-ch-96765cb7" of type "docker-registry" with the URL "https://xn--bcher-kva.ch"
+
   Scenario: Amazon ECR and Azure Container Registry hosts are skipped with a log line
     Given the proxy runs with Harbor administrator credentials and AUTO_PROVISION_PROXY_CACHE=true AUTO_PROVISION_HOSTS=*
     When I fetch the manifest of "charts.example.com/fixtures/cloud" version "0.1.0"

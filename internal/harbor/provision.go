@@ -216,21 +216,26 @@ func (p *Provisioner) Provision(unmapped []images.Unmapped) {
 	seen := map[string]bool{}
 	var refused []string
 	for _, u := range unmapped {
-		if u.Reason != images.ReasonNoMapping || u.Host == "" || seen[u.Host] {
+		if u.Reason != images.ReasonNoMapping || u.Host == "" {
 			continue
 		}
-		seen[u.Host] = true
-		if reason := p.refusal(u.Host); reason != "" {
-			refused = append(refused, u.Host+": "+reason)
+		// QUAY.IO. resolves like quay.io and gets its names and URL.
+		_, host := normalizeHost(u.Host)
+		if seen[host] {
 			continue
 		}
-		if !p.due(u.Host) {
+		seen[host] = true
+		if reason := p.refusal(host); reason != "" {
+			refused = append(refused, host+": "+reason)
+			continue
+		}
+		if !p.due(host) {
 			continue
 		}
 		select {
-		case p.queue <- u.Host:
+		case p.queue <- host:
 		default:
-			p.forget(u.Host)
+			p.forget(host)
 		}
 	}
 	if len(refused) == 0 {

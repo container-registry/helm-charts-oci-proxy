@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +63,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		name := fmt.Sprint(body["name"])
 		if r.URL.Path == "/api/v2.0/projects" {
 			name = fmt.Sprint(body["project_name"])
+		}
+		if msg := harborNameError(r.URL.Path, name); msg != "" {
+			http.Error(w, msg, http.StatusBadRequest)
+			return
 		}
 		// Harbor's googlegcr adapter reports Unhealthy without a credential,
 		// and creating an unhealthy endpoint fails.
@@ -380,5 +385,63 @@ func TestEnsureProxyCacheUsesAnExistingProject(t *testing.T) {
 	}
 	if got := posts(f); len(got) != 0 {
 		t.Errorf("created %v", got)
+	}
+}
+
+// harborProjectName is Harbor's project name rule (src/pkg/project/manager.go).
+var harborProjectName = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+
+// harborNameError applies Harbor's create-time name checks: registry names
+// up to 64 bytes (controller/registry), project names by regex, up to 255.
+func harborNameError(path, name string) string {
+	switch {
+	case path == "/api/v2.0/registries" && len(name) > 64:
+		return "the max length of name is 64"
+	case path == "/api/v2.0/projects" && (len(name) > 255 || !harborProjectName.MatchString(name)):
+		return "project name is not in lower case or contains illegal characters"
+	}
+	return ""
+}
+
+// Names Harbor rejects left an endpoint without a project and a failing
+// retry every few minutes: xn-- labels and doubled hyphens break the project
+// name rule, long hosts the 64-byte registry name limit.
+func TestEnsureProxyCacheNamesHarborAccepts(t *testing.T) {
+	long := strings.Repeat("a", 40) + "." + strings.Repeat("b", 30) + ".example.com"
+	for _, host := range []string{"xn--bcher-kva.ch", "my--registry.example.com", long, long + ":5000", "[fd00::1]:5000"} {
+		f, c := newFake(t)
+		project, err := c.EnsureProxyCache(t.Context(), host)
+		if err != nil {
+			t.Errorf("%s: %v", host, err)
+			continue
+		}
+		if !harborProjectName.MatchString(project) || !strings.HasPrefix(project, "proxy-") {
+			t.Errorf("%s: project %q", host, project)
+		}
+		if r := f.registries[0]; len(fmt.Sprint(r["name"])) > 64 || r["url"] != "https://"+host {
+			t.Errorf("%s: registry %v", host, r)
+		}
+	}
+	// Truncated names stay distinct.
+	_, c := newFake(t)
+	a, errA := c.EnsureProxyCache(t.Context(), long)
+	b, errB := c.EnsureProxyCache(t.Context(), long+":5000")
+	if errA != nil || errB != nil || a == b {
+		t.Errorf("%q %v, %q %v", a, errA, b, errB)
+	}
+	if Slug("quay.io") != "quay-io" || Slug("registry.example.com:5000") != "registry-example-com-5000" {
+		t.Error("names of ordinary hosts changed")
+	}
+}
+
+// QUAY.IO. resolves like quay.io; it gets quay.io's names and URL.
+func TestProvisionerNormalizesHosts(t *testing.T) {
+	f, c := newFake(t)
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"quay.io"}}, &lineLog{})
+	p.Provision(unmappedHosts("QUAY.IO.", "quay.io"))
+	got := waitPosts(t, f, 2)
+	time.Sleep(100 * time.Millisecond)
+	if got = posts(f); len(got) != 2 || !strings.Contains(got[0], `"name":"auto-quay-io"`) || !strings.Contains(got[0], `"url":"https://quay.io"`) {
+		t.Errorf("posts %v", got)
 	}
 }

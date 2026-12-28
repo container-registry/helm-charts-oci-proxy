@@ -5,12 +5,15 @@ package harbor
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -199,9 +202,36 @@ func (c *Client) ProxyCaches(ctx context.Context) (map[string]string, error) {
 	return out, nil
 }
 
-// Slug turns a registry host into the part of a Harbor name derived from it.
+// Harbor's name rules: a project name matches projectName
+// (src/pkg/project/manager.go), a registry endpoint name has at most 64 bytes
+// (src/controller/registry). The longest prefix is "proxy-", the longer
+// registry prefix "auto-" plus a slug must fit 64.
+var projectName = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+
+const maxSlug = 64 - len("auto-")
+
+// Slug turns a registry host into the part of the Harbor names derived from
+// it: the host with . and : replaced by -. When that breaks a Harbor name
+// rule, as an xn-- label, a doubled hyphen or a long host does, it is the
+// host's letters and digits, shortened, and a hash of the host, so it stays
+// distinct.
 func Slug(host string) string {
-	return strings.NewReplacer(".", "-", ":", "-").Replace(strings.ToLower(host))
+	_, host = normalizeHost(host)
+	s := strings.NewReplacer(".", "-", ":", "-").Replace(host)
+	if len(s) <= maxSlug && projectName.MatchString("proxy-"+s) {
+		return s
+	}
+	sum := sha256.Sum256([]byte(host))
+	h := hex.EncodeToString(sum[:4])
+	words := strings.FieldsFunc(host, func(r rune) bool { return !('a' <= r && r <= 'z' || '0' <= r && r <= '9') })
+	base := strings.Join(words, "-")
+	if n := maxSlug - len(h) - 1; len(base) > n {
+		base = strings.TrimRight(base[:n], "-")
+	}
+	if base == "" {
+		return h
+	}
+	return base + "-" + h
 }
 
 // endpoint returns the Harbor registry type and URL for an upstream host.
@@ -223,6 +253,7 @@ func endpoint(host string) (typ, rawURL string) {
 // is success only when it is the one this host needs: names are slugs, and
 // a.b, a-b and a:b share one.
 func (c *Client) EnsureProxyCache(ctx context.Context, host string) (string, error) {
+	_, host = normalizeHost(host)
 	existing, err := c.ProxyCaches(ctx)
 	if err != nil {
 		return "", err
