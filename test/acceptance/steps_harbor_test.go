@@ -352,6 +352,10 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 		return seed(w.fake.reg, t)
 	})
 	sc.Step(`^the static mirror "mirror.example.com" can serve these images:$`, func(t *godog.Table) error { return seed(w.mirror, t) })
+	sc.Step(`^the static mirror accepts only the user "([^"]*)" with the password "([^"]*)"$`, func(user, password string) error {
+		w.mirror.requireLogin(user, password)
+		return nil
+	})
 	sc.Step(`^Harbor's registry answers every request after (\d+) ms$`, func(ms int) error {
 		if w.fake == nil {
 			return errFakeOnly

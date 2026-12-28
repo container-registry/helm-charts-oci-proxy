@@ -73,10 +73,20 @@ type Config struct {
 	Platforms []Platform
 	// SkipDisabled leaves out images of components that are switched off.
 	SkipDisabled bool
-	// Registry returns how to reach a target registry host: its credentials
-	// and whether it speaks plain HTTP.
-	Registry func(host string) (auth authn.Authenticator, insecure bool)
+	// Registry returns how to reach a target registry host; nil means
+	// anonymously over HTTPS.
+	Registry func(host string) Access
 	Log      interface{ Printf(string, ...any) }
+}
+
+// Access is how a target registry host is reached.
+type Access struct {
+	Auth authn.Authenticator
+	// Insecure allows plain HTTP.
+	Insecure bool
+	// SameHost keeps credentials from leaving the registry host. Without it
+	// they also go to the token service the registry names.
+	SameHost bool
 }
 
 // Prewarmer requests rewritten images through their targets in the
@@ -96,7 +106,7 @@ func New(ctx context.Context, cfg Config) *Prewarmer {
 		cfg.Reference = ReferenceDigest
 	}
 	if cfg.Registry == nil {
-		cfg.Registry = func(string) (authn.Authenticator, bool) { return authn.Anonymous, false }
+		cfg.Registry = func(string) Access { return Access{Auth: authn.Anonymous} }
 	}
 	p := &Prewarmer{
 		cfg: cfg, queue: make(chan images.Rewritten, prewarmQueue),
@@ -140,7 +150,8 @@ func (p *Prewarmer) work(ctx context.Context) {
 			cancel()
 			if err != nil {
 				prewarmFailures.Add(1)
-				p.cfg.Log.Printf("warning: pre-warming %s failed: %v", r.To, err)
+				host, _, _ := strings.Cut(r.To, "/")
+				p.cfg.Log.Printf("warning: pre-warming %s failed: %s", r.To, redact(err.Error(), p.cfg.Registry(host).Auth))
 			}
 			p.done(r.To, err == nil)
 		}
@@ -216,15 +227,19 @@ func missingTag(err error, ref name.Reference) bool {
 func (p *Prewarmer) warm(ctx context.Context, r images.Rewritten) error {
 	refs := warmRefs(r.To, p.cfg.Reference)
 	host, _, _ := strings.Cut(refs[0], "/")
-	auth, insecure := p.cfg.Registry(host)
+	access := p.cfg.Registry(host)
 	var opts []name.Option
-	if insecure {
+	if access.Insecure {
 		opts = append(opts, name.Insecure)
 	}
 	// One puller per rewritten image: it shares the token handshake between
 	// its references, the index, its platform manifests and blobs, and is
 	// dropped afterwards, as a long-lived puller keeps every repository it saw.
-	puller, err := remote.NewPuller(remote.WithAuth(auth), remote.WithUserAgent("helm-charts-oci-proxy"))
+	rt := remote.DefaultTransport
+	if access.SameHost {
+		rt = sameHostTransport{host: host, next: rt}
+	}
+	puller, err := remote.NewPuller(remote.WithTransport(rt), remote.WithAuth(access.Auth), remote.WithUserAgent("helm-charts-oci-proxy"))
 	if err != nil {
 		return err
 	}

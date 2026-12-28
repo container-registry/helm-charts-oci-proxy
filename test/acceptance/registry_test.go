@@ -40,6 +40,8 @@ type recordingRegistry struct {
 	inflight    int
 	maxInflight int
 	seeded      map[string]seededImage // "<repository>:<tag>"
+	// user and password are demanded with basic auth when set.
+	user, password string
 }
 
 type seededImage struct {
@@ -74,7 +76,7 @@ func (r *recordingRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if r.inflight > r.maxInflight {
 		r.maxInflight = r.inflight
 	}
-	delay := r.delay
+	delay, user, password := r.delay, r.user, r.password
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
@@ -89,7 +91,12 @@ func (r *recordingRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		}
 	}
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-	r.backend.ServeHTTP(rec, req)
+	if u, p, _ := req.BasicAuth(); u != user || p != password {
+		rec.Header().Set("WWW-Authenticate", `Basic realm="mirror"`)
+		rec.WriteHeader(http.StatusUnauthorized)
+	} else {
+		r.backend.ServeHTTP(rec, req)
+	}
 	r.mu.Lock()
 	r.requests = append(r.requests, recordedRequest{req.Method, req.URL.Path, req.Header.Get("Authorization"), rec.status})
 	r.mu.Unlock()
@@ -104,6 +111,12 @@ func (r *recordingRegistry) snapshot() []recordedRequest {
 func (r *recordingRegistry) setDelay(d time.Duration) {
 	r.mu.Lock()
 	r.delay = d
+	r.mu.Unlock()
+}
+
+func (r *recordingRegistry) requireLogin(user, password string) {
+	r.mu.Lock()
+	r.user, r.password = user, password
 	r.mu.Unlock()
 }
 

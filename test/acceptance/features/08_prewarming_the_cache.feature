@@ -142,6 +142,16 @@ Feature: 8. Pre-warming the cache
       /v2/ghcr-proxy/x/digest/manifests/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
       """
 
+  Scenario: A private mirror that is not Harbor gets its own credentials
+    Given the static mirror "mirror.example.com" can serve these images:
+      | repository                              | tag    | platforms |
+      | k8s-proxy/metrics-server/metrics-server | 0.9.0  | 1         |
+    And the static mirror accepts only the user "puller" with the password "mirror-secret"
+    And the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=registry.k8s.io=mirror.example.com/k8s-proxy PREWARM_IMAGES=true PREWARM_BLOBS=true PREWARM_REGISTRY=mirror.example.com PREWARM_USERNAME=puller PREWARM_PASSWORD=mirror-secret
+    When I pull "charts.example.com/fixtures/assumed-tag" version "0.1.0" through the proxy
+    Then within 10 seconds the static mirror received GET requests for the blobs of "k8s-proxy/metrics-server/metrics-server:0.9.0"
+    And the log contains no "mirror-secret"
+
   Scenario: PREWARM_PLATFORMS limits the platform manifests that are requested
     Given the static mirror "mirror.example.com" can serve these images:
       | repository                              | tag    | platforms |

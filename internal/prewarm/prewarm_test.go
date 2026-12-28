@@ -204,11 +204,11 @@ func TestPrewarmBlobsAuthAndDigest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	p := New(ctx, Config{Concurrency: 1, Blobs: true, Log: log.New(io.Discard, "", 0),
-		Registry: func(h string) (authn.Authenticator, bool) {
+		Registry: func(h string) Access {
 			if h == host {
-				return &authn.Basic{Username: "robot$x", Password: "s"}, false
+				return Access{Auth: &authn.Basic{Username: "robot$x", Password: "s"}}
 			}
-			return authn.Anonymous, false
+			return Access{Auth: authn.Anonymous}
 		}})
 	p.Enqueue([]images.Rewritten{
 		{To: host + "/proxy/app:v1"},

@@ -769,7 +769,7 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   missing, as for an untagged `kubectl` image, the failure is logged as an assumed tag and counted in
   `prewarm_failures`. A tag the chart states is never changed.
 - Requests to targets on the `HARBOR_URL` host authenticate with `HARBOR_USERNAME` / `HARBOR_PASSWORD`. Requests
-  to other targets are anonymous.
+  to other targets are anonymous, except those to a [private mirror](#a-private-mirror-that-is-not-harbor).
 - `PREWARM_BLOBS` decides how soon Harbor has the image, not whether it stores the layers. After a manifest
   request Harbor checks every 20 s, up to 10 times, whether the config and layers are in its storage. With the
   default `false` nobody requests them, so after about 200 s Harbor fetches the missing ones from the upstream
@@ -795,6 +795,32 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
 - Every preparation of a chart, including the one after `MANIFEST_CACHE_TTL` expired, hands its rewritten
   references over. A reference that failed is requested again the next time; one that was warmed is not requested
   again for 10 minutes. A platform that fails does not stop the other platforms of an index.
+
+### A private mirror that is not Harbor
+
+`PREWARM_REGISTRY`, `PREWARM_USERNAME` and `PREWARM_PASSWORD` are the host and login of one private registry among the
+`IMAGE_MIRRORS` targets. Set all three. The Harbor of `HARBOR_URL` keeps using its own credentials, so naming its host
+here stops the start, as does a host that no target uses. In Kubernetes the password comes from a Secret:
+
+```yaml
+app:
+  env_vars:
+    IMAGE_MIRRORS: quay.io=mirror.example.com/quay
+    PREWARM_IMAGES: true
+    PREWARM_REGISTRY: mirror.example.com
+extraEnv:
+  - name: PREWARM_USERNAME
+    valueFrom:
+      secretKeyRef: {name: chartproxy-mirror, key: username}
+  - name: PREWARM_PASSWORD
+    valueFrom:
+      secretKeyRef: {name: chartproxy-mirror, key: password}
+```
+
+The login is only used for pre-warming; clusters still need their own `imagePullSecrets`. It is sent over HTTPS to
+exactly this host and port. A redirect, for example to blob storage, is followed without it. A registry whose token
+service is on another host, as with Docker Hub, therefore cannot be used: pre-warming fails with
+`the credentials of <registry> are not sent to <token service>`. The log never shows the password.
 
 ### Platforms Harbor does not have
 
@@ -1096,7 +1122,7 @@ The proxy keeps prepared charts in memory per pod. Run one replica with the `Rec
 
 | Symptom | Check |
 |---|---|
-| Proxy exits at start | The log lists every invalid variable. `REWRITE_IMAGES=true` needs `IMAGE_MIRRORS` or `HARBOR_URL`; `HARBOR_URL` needs `HARBOR_USERNAME` and `HARBOR_PASSWORD`; `AUTO_PROVISION_PROXY_CACHE=true` needs `HARBOR_URL`, credentials and `AUTO_PROVISION_HOSTS`. |
+| Proxy exits at start | The log lists every invalid variable. `REWRITE_IMAGES=true` needs `IMAGE_MIRRORS` or `HARBOR_URL`; `HARBOR_URL` needs `HARBOR_USERNAME` and `HARBOR_PASSWORD`; `AUTO_PROVISION_PROXY_CACHE=true` needs `HARBOR_URL`, credentials and `AUTO_PROVISION_HOSTS`; `PREWARM_REGISTRY`, `PREWARM_USERNAME` and `PREWARM_PASSWORD` go together. |
 | Chart unchanged although a mapping exists | `unmapped` annotation: reason and `from`. `image_rewrite_failures` and the log for a failed rewrite. |
 | Harbor projects not used | Robot permissions `project:list` and `registry:list`; `harbor_mapping_errors`; wait `IMAGE_MAPPING_TTL` + `MANIFEST_CACHE_TTL`. |
 | Bitnami install fails with "Original containers have been substituted" | The `images` annotation of the served chart (chapter 5). The chart must come from the proxy with rewriting enabled, not from upstream with `--set image.registry`. |
@@ -1121,6 +1147,8 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `PREWARM_CONCURRENCY` | `4` | Concurrent pre-warm requests, 1 to 256. |
 | `PREWARM_PLATFORMS` | empty | Platforms of a multi-platform image to request, comma-separated `<os>/<architecture>[/<variant>]`; empty requests all. Harbor then stores a trimmed index ([chapter 8](#platforms-harbor-does-not-have)). |
 | `PREWARM_SKIP_DISABLED` | `false` | Do not request images that `values.yaml` has only under maps with `enabled: false`. |
+| `PREWARM_REGISTRY` | empty | `host[:port]` of a private registry among the `IMAGE_MIRRORS` targets that is not Harbor ([chapter 8](#a-private-mirror-that-is-not-harbor)). Requires the next two. |
+| `PREWARM_USERNAME` / `PREWARM_PASSWORD` | empty | Login for `PREWARM_REGISTRY`, sent to that host only. |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
-| `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |
+| `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`; `PREWARM_REGISTRY`, `PREWARM_USERNAME` and `PREWARM_PASSWORD` go together. |
 | `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses, single-label hosts and names outside an ICANN top-level domain additionally need `ALLOW_PRIVATE_NETWORKS=true`; non-ASCII hosts are always refused. |

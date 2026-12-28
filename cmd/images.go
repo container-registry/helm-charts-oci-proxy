@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/container-registry/helm-charts-oci-proxy/internal/manifest"
 	"github.com/container-registry/helm-charts-oci-proxy/internal/prewarm"
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
 )
 
 // maxPrewarmConcurrency keeps a typo from opening thousands of connections.
@@ -31,10 +33,43 @@ type imageConfig struct {
 	prewarmReference   prewarm.Reference
 	prewarmPlatforms   []prewarm.Platform
 	skipDisabled       bool
+	mirror             mirrorCredentials
 	autoProvision      bool
 	provisionHosts     []string
 	// allowPrivate is ALLOW_PRIVATE_NETWORKS.
 	allowPrivate bool
+}
+
+// mirrorCredentials are for pre-warming through a private registry that is
+// not the Harbor of HARBOR_URL.
+type mirrorCredentials struct{ host, user, password string }
+
+func readMirrorCredentials(r *envReader, c imageConfig, mirrorsValid bool) mirrorCredentials {
+	m := mirrorCredentials{host: r.str("PREWARM_REGISTRY", ""), user: r.str("PREWARM_USERNAME", ""), password: r.str("PREWARM_PASSWORD", "")}
+	if m == (mirrorCredentials{}) {
+		return m
+	}
+	if m.host == "" || m.user == "" || m.password == "" {
+		r.add(errors.New("PREWARM_REGISTRY, PREWARM_USERNAME and PREWARM_PASSWORD must be set together"))
+		return m
+	}
+	if _, err := name.NewRegistry(m.host, name.StrictValidation); err != nil {
+		r.add(fmt.Errorf("PREWARM_REGISTRY must be a bare host[:port], got %q", m.host))
+		return m
+	}
+	if u, err := harbor.ParseURL(c.harborURL); err == nil {
+		if insecure := u.Scheme == "http"; authority(m.host, insecure) == authority(u.Host, insecure) {
+			r.add(errors.New("PREWARM_REGISTRY is the host of HARBOR_URL, whose requests use HARBOR_USERNAME and HARBOR_PASSWORD"))
+		}
+	}
+	used := slices.ContainsFunc(c.mirrors.Rules(), func(rule images.Rule) bool {
+		host, _, _ := strings.Cut(rule.Target, "/")
+		return authority(host, false) == authority(m.host, false)
+	})
+	if mirrorsValid && !used {
+		r.add(fmt.Errorf("PREWARM_REGISTRY %s is not the host of any IMAGE_MIRRORS target", m.host))
+	}
+	return m
 }
 
 // readImageConfig reads the image rewriting settings. They are validated even
@@ -77,6 +112,7 @@ func readImageConfig(r *envReader) imageConfig {
 			r.add(errors.New("HARBOR_URL requires HARBOR_USERNAME and HARBOR_PASSWORD"))
 		}
 	}
+	c.mirror = readMirrorCredentials(r, c, err == nil)
 	if c.rewrite && c.harborURL == "" && mirrors.Len() == 0 && err == nil {
 		r.add(errors.New("REWRITE_IMAGES=true requires a mapping source: IMAGE_MIRRORS or HARBOR_URL"))
 	}
@@ -113,7 +149,7 @@ func (c imageConfig) build(ctx context.Context, log harbor.Logger) (*manifest.Im
 	if c.prewarm {
 		ic.Prewarm = prewarm.New(ctx, prewarm.Config{
 			Concurrency: c.prewarmConcurrency, Blobs: c.prewarmBlobs, Reference: c.prewarmReference, Platforms: c.prewarmPlatforms, SkipDisabled: c.skipDisabled, Log: log,
-			Registry: registryAccess(hc),
+			Registry: registryAccess(hc, c.mirror),
 		})
 	}
 	if c.autoProvision {
@@ -129,15 +165,19 @@ func (c imageConfig) build(ctx context.Context, log harbor.Logger) (*manifest.Im
 }
 
 // registryAccess gives pre-warm requests to the Harbor host its credentials,
-// and every other target anonymous access. A static target may spell the
-// Harbor host with another case or with its default port.
-func registryAccess(hc *harbor.Client) func(host string) (authn.Authenticator, bool) {
-	return func(host string) (authn.Authenticator, bool) {
+// those to the private mirror theirs, and every other target anonymous access.
+// A static target may spell either host with another case or with its default
+// port.
+func registryAccess(hc *harbor.Client, mirror mirrorCredentials) func(host string) prewarm.Access {
+	return func(host string) prewarm.Access {
 		if hc != nil && authority(host, hc.Insecure()) == authority(hc.Host(), hc.Insecure()) {
 			user, pass := hc.Credentials()
-			return &authn.Basic{Username: user, Password: pass}, hc.Insecure()
+			return prewarm.Access{Auth: &authn.Basic{Username: user, Password: pass}, Insecure: hc.Insecure()}
 		}
-		return authn.Anonymous, false
+		if mirror.host != "" && authority(host, false) == authority(mirror.host, false) {
+			return prewarm.Access{Auth: &authn.Basic{Username: mirror.user, Password: mirror.password}, SameHost: true}
+		}
+		return prewarm.Access{Auth: authn.Anonymous}
 	}
 }
 
