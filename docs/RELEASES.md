@@ -60,6 +60,11 @@ tags created with `GITHUB_TOKEN` do not trigger other workflows.
 
 - `appVersion` in `chart/Chart.yaml` is v-prefixed (`"v1.0.0"`) and must equal a pushed image
   tag — the chart's default image reference is `<repository>:<appVersion>`.
+- The app image has no `sleep` binary since it is distroless. Charts up to 2.1.0 run `sleep` in
+  it on shutdown and lose their drain delay with such an image, so the chart with the native
+  sleep hook must be released before the first distroless app release.
+- Releases v2.1.x and older have no `linux/arm/v7` image. To re-publish one with the
+  `Dispatch Publish` workflow, set `platforms` to `linux/amd64,linux/arm64`.
 - Never re-publish an existing chart version: Artifact Hub cannot re-index an OCI version.
   release-please's monotonic bumps guarantee this as long as nobody pushes charts by hand,
   and `publish-chart` skips the push when the version already exists in the registry, so

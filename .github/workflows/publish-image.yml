@@ -31,6 +31,11 @@ on:
         required: false
         type: string
         default: library
+      platforms:
+        description: Platforms to build; the ref's Dockerfile and base image must support them
+        required: false
+        type: string
+        default: linux/amd64,linux/arm64,linux/arm/v7
     outputs:
       digest:
         description: Digest of the pushed multi-arch image
@@ -77,23 +82,17 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           EXTRA_TAG: ${{ inputs.extra_tag }}
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
           set -euo pipefail
-          tags=(-t "${IMAGE}:${IMAGE_TAG}")
-          if [ -n "${EXTRA_TAG}" ]; then
-            # {shortsha} is expanded here because caller expressions cannot slice strings.
-            sha=$(git rev-parse HEAD)
-            tags+=(-t "${IMAGE}:${EXTRA_TAG//\{shortsha\}/${sha:0:7}}")
-          fi
-          docker buildx build \
-            --platform linux/amd64,linux/arm64,linux/arm/v7 \
-            --push \
-            --provenance=false \
-            --sbom=false \
+          # {shortsha} is expanded here because caller expressions cannot slice strings.
+          sha=$(git rev-parse HEAD)
+          extra="${EXTRA_TAG//\{shortsha\}/${sha:0:7}}"
+          docker buildx build --push --provenance=false --sbom=false \
+            --platform "${PLATFORMS}" \
             --build-arg VERSION="${VERSION}" \
             --metadata-file /tmp/build-metadata.json \
-            "${tags[@]}" \
-            .
+            -t "${IMAGE}:${IMAGE_TAG}" ${extra:+-t "${IMAGE}:${extra}"} .
       - name: Capture digest
         id: digest
         # From the build metadata, not a tag re-read: a concurrent push to the
