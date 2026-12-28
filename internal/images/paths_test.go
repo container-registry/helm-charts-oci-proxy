@@ -98,6 +98,16 @@ merged:
 	}
 }
 
+// A path with a merge key in it cannot be used with --set.
+func TestReportHasNoPathsThroughMergeKeys(t *testing.T) {
+	in := "a:\n  <<: {image: {repository: quay.io/x/y, tag: \"1\"}}\nb:\n- c:\n    <<: {image: {repository: quay.io/x/z, tag: \"1\"}}\n"
+	_, rep := rewrite(t, in, false)
+	want := map[string][]string{"quay.io/x/y:1": nil, "quay.io/x/z:1": nil}
+	if got := pathsOf(rep); !reflect.DeepEqual(got, want) {
+		t.Errorf("paths %q, want none", got)
+	}
+}
+
 func TestReportPathsOfSubchartsAndAnnotations(t *testing.T) {
 	fs := []Finding{
 		{Dir: "top", Base: "quay.io/x/y", Suffix: ":1", Target: "h.example.com/q", HostLen: 7, At: []string{"image"}},
@@ -112,7 +122,7 @@ func TestReportPathsOfSubchartsAndAnnotations(t *testing.T) {
 	if string(b) != want {
 		t.Errorf("rewritten %s\nwant %s", b, want)
 	}
-	if got := rep.Unmapped[0].Paths; !slices.Equal(got, []string{"charts/a/charts/b:image"}) {
+	if got := pathsOf(rep)["gcr.io/x:1"]; !slices.Equal(got, []string{"charts/a/charts/b:image"}) {
 		t.Errorf("unmapped paths %q", got)
 	}
 }
@@ -136,8 +146,8 @@ func TestReportPathsAreBounded(t *testing.T) {
 		fmt.Fprintf(&escaped, "%s%d: {image: \"quay.io/x/y%d:1\"}\n", strings.Repeat("<", 200), i, i)
 	}
 	_, rep := rewrite(t, many.String(), false)
-	if len(rep.Rewritten) != 1 || len(rep.Rewritten[0].Paths) != maxReportPaths {
-		t.Errorf("%d entries, %d paths, want 1 and %d", len(rep.Rewritten), len(rep.Rewritten[0].Paths), maxReportPaths)
+	if got := pathsOf(rep); len(got) != 1 || len(got["quay.io/x/y:1"]) != maxReportPaths {
+		t.Errorf("paths %v, want %d of one entry", got, maxReportPaths)
 	}
 	for _, in := range []string{distinct.String(), escaped.String()} {
 		_, rep = rewrite(t, in, false)

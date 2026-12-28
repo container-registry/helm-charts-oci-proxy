@@ -494,6 +494,7 @@ func rewriteEntry(ctx context.Context, res *rewriteResult, i int, hd *tar.Header
 		return out, err
 	case file == "Images.lock" && plan.images != nil && isChartDir(dir):
 		if hd.Size > loader.MaxDecompressedFileSize {
+			log.Printf("warning: %s is served with its images unchanged: larger than the maximum file size %d", hd.Name, loader.MaxDecompressedFileSize)
 			return nil, nil
 		}
 		data, err := readEntry(hd, r)

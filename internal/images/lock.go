@@ -48,10 +48,17 @@ func (s *scanner) imageList(list *yaml.Node) {
 		if s.err = s.spend(1); s.err != nil {
 			return
 		}
-		if item = resolve(item); item != nil && item.Kind == yaml.MappingNode {
-			if img := strScalar(ownFields(item)["image"]); img != nil {
-				s.image(map[string]*yaml.Node{"image": img}, "", nil)
+		if item = resolve(item); item == nil || item.Kind != yaml.MappingNode {
+			continue
+		}
+		fields := ownFields(item)
+		if fields["image"] == nil && fields["<<"] != nil {
+			if fields, s.err = s.mappingFields(item, 0); s.err != nil {
+				return
 			}
+		}
+		if img := strScalar(fields["image"]); img != nil {
+			s.image(map[string]*yaml.Node{"image": img}, "", nil)
 		}
 	}
 	s.finish()

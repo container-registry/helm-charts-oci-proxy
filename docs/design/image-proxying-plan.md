@@ -496,7 +496,9 @@ Decision 21 changed it.
     `PREWARM_BLOBS` Harbor stores only manifests. In `ManifestCache.CacheContent` (`src/controller/proxy/manifestcache.go`,
     the same in goharbor `d6fb13fa7a` and in the container-registry fork) Harbor waits up to 10 x 20 s for the blobs a manifest names, then
     fetches the missing ones with `putBlobToLocal` and pushes the manifest. `PREWARM_BLOBS=false` therefore costs the
-    same storage and upstream traffic and only delays the artifact; platforms are what a filter could save.
+    same storage and upstream traffic and only delays the artifact; platforms are what a filter could save. This is read
+    from the source; the current client has not been observed against a running Harbor, and whether its GETs count for
+    `nDaysSinceLastPull` retention is still open (see "Risks").
 
 ## Memory check (2026-12-20)
 

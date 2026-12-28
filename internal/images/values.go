@@ -291,8 +291,8 @@ func (s *scanner) reportPaths() {
 }
 
 // itemPath returns the key path of at through the first place each of its
-// ancestors was found at, sequence items as [i], and "" for one that is longer
-// than a report keeps.
+// ancestors was found at, sequence items as [i], and "" for one through a
+// merge key or longer than a report keeps.
 func (s *scanner) itemPath(at nameKey) string {
 	segments := []string{at.key}
 	size := len(at.key)
@@ -309,7 +309,7 @@ func (s *scanner) itemPath(at nameKey) string {
 			return ""
 		}
 		segments = append(segments, seg)
-		if size += len(seg); size > maxReportPathLen || len(segments) > maxKeyDepth {
+		if size += len(seg); seg == "<<" || size > maxReportPathLen || len(segments) > maxKeyDepth {
 			return ""
 		}
 	}

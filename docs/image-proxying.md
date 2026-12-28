@@ -336,7 +336,8 @@ An entry of either list has `"tagAssumed": true` when no value states the tag an
 charts render `appVersion` as it is, but metrics-server 3.14.0 renders `v0.9.0` for `appVersion: 0.9.0`, and the
 untagged `kubectl` image of kube-prometheus-stack follows the Kubernetes version. The registry, repository and
 rewrite of such an entry are certain; only its tag is not. Without the field the tag, or its absence, is what the
-chart states. When one place of a chart states the tag and another leaves it out, the entry is not marked.
+chart states. When another place of the chart states the same reference with that same tag, the entry is not marked; a
+reference stated with another tag is an entry of its own.
 
 `paths` lists where in `values.yaml` the reference was found, as the key path of the string that names the image:
 `webhook.image.repository`, `controllerImage`, `global.imageRegistry`, `sidecars[0].image`. A path in a subchart's
@@ -1042,7 +1043,7 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `REWRITE_IMPLICIT_REGISTRY` | `true` | Rewrite references without a registry as `docker.io` (chapter 7). `false` lists them as `unmapped` with reason `implicit-registry-disabled` instead. |
 | `IMAGE_MAPPING_TTL` | `300` | Seconds the Harbor mapping is cached. |
 | `PREWARM_IMAGES` | `false` | Request rewritten image manifests through the target after a chart is served. |
-| `PREWARM_BLOBS` | `false` | Also request config and layer blobs, so Harbor stores an image at once instead of after about 200 s ([chapter 8](#8-pre-warming-the-cache)). |
+| `PREWARM_BLOBS` | `false` | Also request config and layer blobs, so Harbor stores an image at its next check, within about 20 s, instead of after about 200 s ([chapter 8](#8-pre-warming-the-cache)). |
 | `PREWARM_CONCURRENCY` | `4` | Concurrent pre-warm requests, 1 to 256. |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |

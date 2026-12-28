@@ -64,6 +64,18 @@ func TestRewriteLock(t *testing.T) {
 	}
 }
 
+// dt reads the file with a YAML parser that resolves merge keys.
+func TestRewriteLock_MergedImage(t *testing.T) {
+	in := "kind: ImagesLock\nbase: &b\n  image: quay.io/x/y:1\nimages:\n- <<: *b\n  name: a\n- <<: *b\n  name: b\n"
+	got, rep, err := rewriteLock(t, in)
+	if want := strings.Replace(in, "quay.io", "harbor.example.com/quay-proxy", 1); err != nil || got != want {
+		t.Errorf("%v\n%s\nwant\n%s", err, got, want)
+	}
+	if len(rep.Rewritten) != 1 {
+		t.Errorf("rewritten %+v", rep.Rewritten)
+	}
+}
+
 func TestRewriteLock_LeavesOtherFilesAlone(t *testing.T) {
 	for name, in := range map[string]string{
 		"empty":             "",

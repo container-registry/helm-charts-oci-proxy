@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"reflect"
 	"strings"
 	"testing"
@@ -110,10 +111,13 @@ func lockServedAsPublished(t *testing.T, lock string) {
 		{"demo/Images.lock", lock},
 		{"demo/values.yaml", "image: quay.io/org/top:1\n"},
 	})
-	var out bytes.Buffer
-	res, err := rewriteChart(t.Context(), &out, bytes.NewReader(tgz), plan, &mockLogger{})
+	var out, logged bytes.Buffer
+	res, err := rewriteChart(t.Context(), &out, bytes.NewReader(tgz), plan, log.New(&logged, "", 0))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(logged.String(), "demo/Images.lock") {
+		t.Errorf("the log does not name the file: %q", logged.String())
 	}
 	_, files := archiveEntries(t, out.Bytes())
 	if files["demo/Images.lock"] != lock {

@@ -95,7 +95,7 @@ func TestSameUnrewrittenFiles(t *testing.T) {
 	}
 }
 
-// Only a chart directory's own Chart.yaml and values.yaml are rewritten;
+// Only a chart directory's own Chart.yaml, values.yaml and Images.lock are rewritten;
 // one under templates/ or files/ must stay as published.
 func TestSameUnrewrittenFiles_OnlyChartDirFiles(t *testing.T) {
 	up := tgz(t, map[string]string{"c/templates/values.yaml": "a", "c/files/Chart.yaml": "a", "c/files/Images.lock": "a", "c/charts/values.yaml": "a", "c/charts/s/charts/t/values.yaml": "a"})
