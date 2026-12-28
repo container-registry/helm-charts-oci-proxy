@@ -307,7 +307,10 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
    `path.Match` patterns such as `quay.io,*.gcr.io`, required with auto-provisioning), and IP
    addresses and single-label hosts are refused unless `ALLOW_PRIVATE_NETWORKS=true`. An existing
    endpoint or project (409) is success only when it belongs to the same upstream, because names
-   are slugs (`a.b`, `a-b`, `a:b` share one). At most 2 workers, 64 queued hosts, 1024 remembered.
+   are slugs (`a.b`, `a-b`, `a:b` share one). At most 2 workers, 64 queued hosts, 1024 remembered
+   (amended: oldest forgotten in constant time; refused hosts are checked first, never remembered, and logged
+   in one line per preparation naming at most ten, so a chart with many refused hosts cannot evict allowed
+   ones or flood the log).
 8. Pre-warm authenticates with the Harbor credentials for targets on the Harbor host and
    anonymously for other targets; a digest-only reference is warmed by digest. Amended: the
    choice is by target host (a static target on the Harbor host also gets the credentials), so

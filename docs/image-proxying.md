@@ -749,8 +749,8 @@ always refused: Harbor connects to its IDNA ASCII form, so `１０.０.０.１:2
 `10.0.0.1:2375` and `127.0.0.1`. A trailing dot does not get around these checks: `localhost.` and
 `metadata.google.internal.` are refused like the names without it, and a host and its pattern match with or
 without one. The proxy does not resolve host names: Harbor does, later, so a
-public name that resolves to a private address is only kept out by `AUTO_PROVISION_HOSTS`. A refused host is
-logged with the reason and stays unmapped.
+public name that resolves to a private address is only kept out by `AUTO_PROVISION_HOSTS`. A refused host stays
+unmapped; each chart preparation logs its refused hosts with the reason in one line, naming at most ten.
 
 For an allowed upstream host without a mapping, the proxy creates:
 

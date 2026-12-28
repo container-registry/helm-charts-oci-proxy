@@ -119,13 +119,13 @@ func TestProvisionerIsBounded(t *testing.T) {
 // Provision forgets the hosts that did not fit the queue, so only due itself
 // can fill the attempts map; past maxTracked it forgets the oldest host.
 func TestProvisionerAttemptsAreBounded(t *testing.T) {
-	p := &Provisioner{attempts: map[string]time.Time{}}
+	p := NewProvisioner(t.Context(), nil, nil, ProvisionConfig{}, &lineLog{})
 	for i := range maxTracked + 10 {
 		if !p.due(fmt.Sprintf("r%d.example.com", i)) {
 			t.Fatalf("host %d not due", i)
 		}
 	}
-	if n := len(p.attempts); n != maxTracked {
+	if n := p.tracked(); n != maxTracked {
 		t.Errorf("%d hosts tracked, want %d", n, maxTracked)
 	}
 	if p.due("r1030.example.com") {
@@ -214,5 +214,46 @@ func TestRefusalUnicodeAndClusterNames(t *testing.T) {
 		if r := open.refusal(h); r != "" {
 			t.Errorf("%s refused: %s", h, r)
 		}
+	}
+}
+
+// A refused host must not take a slot of the attempts table: with the table
+// full every reference cost an eviction scan and pushed out allowed hosts,
+// which were then retried early. Refusals are logged once per call.
+func TestProvisionerRefusalsDoNotFillAttempts(t *testing.T) {
+	f, c := newFake(t)
+	lg := &lineLog{}
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"quay.io"}}, lg)
+	p.Provision(unmappedHosts("quay.io"))
+	waitPosts(t, f, 2)
+	var refused []string
+	for i := range 2 * maxTracked {
+		refused = append(refused, fmt.Sprintf("r%d.example.com", i), fmt.Sprintf("r%d.example.com", i))
+	}
+	p.Provision(unmappedHosts(refused...))
+	if n := p.tracked(); n != 1 {
+		t.Errorf("%d hosts tracked, want 1", n)
+	}
+	if n := len(strings.Split(lg.String(), "\n")); n > 2 {
+		t.Errorf("%d log lines for one call:\n%.500s", n, lg.String())
+	}
+	if !strings.Contains(lg.String(), "r0.example.com") || !strings.Contains(lg.String(), "not matched by AUTO_PROVISION_HOSTS") {
+		t.Errorf("refusal not logged:\n%.500s", lg.String())
+	}
+	p.Provision(unmappedHosts("quay.io"))
+	time.Sleep(100 * time.Millisecond)
+	if got := posts(f); len(got) != 2 {
+		t.Errorf("quay.io retried within retryAfter: %v", got)
+	}
+}
+
+func BenchmarkProvisionerDueFull(b *testing.B) {
+	p := NewProvisioner(b.Context(), nil, nil, ProvisionConfig{}, &lineLog{})
+	for i := range maxTracked {
+		p.due(fmt.Sprintf("r%d.example.com", i))
+	}
+	b.ResetTimer()
+	for i := range b.N {
+		p.due(fmt.Sprintf("n%d.example.com", i))
 	}
 }

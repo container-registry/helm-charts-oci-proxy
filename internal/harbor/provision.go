@@ -1,6 +1,7 @@
 package harbor
 
 import (
+	dlist "container/list"
 	"context"
 	"fmt"
 	"net"
@@ -162,29 +163,47 @@ type Provisioner struct {
 	log   Logger
 	queue chan string
 
-	mu       sync.Mutex
-	attempts map[string]time.Time
+	mu sync.Mutex
+	// attempts holds the last attempt per host, oldest first in order, so
+	// the oldest is forgotten in constant time.
+	attempts map[string]*dlist.Element
+	order    dlist.List
+}
+
+type attempt struct {
+	host string
+	at   time.Time
 }
 
 // NewProvisioner starts the workers, which stop with ctx. src, when set, is
 // read again after a project was created.
 func NewProvisioner(ctx context.Context, c *Client, src *Source, cfg ProvisionConfig, log Logger) *Provisioner {
-	p := &Provisioner{c: c, src: src, cfg: cfg, log: log, queue: make(chan string, provisionQueue), attempts: map[string]time.Time{}}
+	p := &Provisioner{c: c, src: src, cfg: cfg, log: log, queue: make(chan string, provisionQueue), attempts: map[string]*dlist.Element{}}
 	for range provisionWorkers {
 		go p.work(ctx)
 	}
 	return p
 }
 
+// maxLoggedRefusals bounds the hosts one refusal log line names.
+const maxLoggedRefusals = 10
+
 // Provision queues the hosts of references that were unmapped because no
-// mapping exists. It never blocks.
+// mapping exists. It never blocks. Refused hosts are logged in one line per
+// call and are not tracked, so they cannot push allowed hosts out.
 func (p *Provisioner) Provision(unmapped []images.Unmapped) {
+	seen := map[string]bool{}
+	var refused []string
 	for _, u := range unmapped {
-		if u.Reason != images.ReasonNoMapping || u.Host == "" || !p.due(u.Host) {
+		if u.Reason != images.ReasonNoMapping || u.Host == "" || seen[u.Host] {
 			continue
 		}
+		seen[u.Host] = true
 		if reason := p.cfg.refusal(u.Host); reason != "" {
-			p.log.Printf("not creating a Harbor proxy cache for %s: %s", u.Host, reason)
+			refused = append(refused, u.Host+": "+reason)
+			continue
+		}
+		if !p.due(u.Host) {
 			continue
 		}
 		select {
@@ -193,6 +212,14 @@ func (p *Provisioner) Provision(unmapped []images.Unmapped) {
 			p.forget(u.Host)
 		}
 	}
+	if len(refused) == 0 {
+		return
+	}
+	more := ""
+	if n := len(refused) - maxLoggedRefusals; n > 0 {
+		refused, more = refused[:maxLoggedRefusals], fmt.Sprintf("; and %d more", n)
+	}
+	p.log.Printf("not creating a Harbor proxy cache for %s%s", strings.Join(refused, "; "), more)
 }
 
 // due records an attempt for host unless one was made within retryAfter.
@@ -200,26 +227,37 @@ func (p *Provisioner) due(host string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
-	if last, ok := p.attempts[host]; ok && now.Sub(last) < retryAfter {
-		return false
+	if e, ok := p.attempts[host]; ok {
+		a := e.Value.(*attempt)
+		if now.Sub(a.at) < retryAfter {
+			return false
+		}
+		a.at = now
+		p.order.MoveToBack(e)
+		return true
 	}
 	if len(p.attempts) >= maxTracked {
-		oldest, at := "", now
-		for h, t := range p.attempts {
-			if t.Before(at) {
-				oldest, at = h, t
-			}
-		}
-		delete(p.attempts, oldest)
+		oldest := p.order.Front()
+		delete(p.attempts, oldest.Value.(*attempt).host)
+		p.order.Remove(oldest)
 	}
-	p.attempts[host] = now
+	p.attempts[host] = p.order.PushBack(&attempt{host: host, at: now})
 	return true
+}
+
+func (p *Provisioner) tracked() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.attempts)
 }
 
 func (p *Provisioner) forget(host string) {
 	p.mu.Lock()
-	delete(p.attempts, host)
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	if e, ok := p.attempts[host]; ok {
+		delete(p.attempts, host)
+		p.order.Remove(e)
+	}
 }
 
 func (p *Provisioner) work(ctx context.Context) {
