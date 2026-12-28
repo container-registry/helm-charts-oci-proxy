@@ -322,7 +322,7 @@ func (b *blockWriter) flush() error {
 func (r rewriteResult) checkAnnotations(ctx context.Context) error {
 	var conflicts []string
 	seen := map[string]bool{}
-	w := &annotationWork{ctx: ctx}
+	w := &annotationWork{ctx: ctx, what: "checking the images annotations"}
 	ix := r.valuesIndex()
 	for _, a := range r.annotations {
 		if err := ctx.Err(); err != nil {
@@ -394,7 +394,14 @@ func rewriteChart(ctx context.Context, dst io.Writer, src io.Reader, plan rewrit
 	})
 	if err == nil && plan.images != nil && plan.images.Implicit {
 		err = guardImages(log, func() error {
-			if keys := res.composedRegistries(); len(keys) > 0 {
+			keys, err := res.composedRegistries(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				return imageError{error: err, dropped: res.dropped()}
+			}
+			if len(keys) > 0 {
 				return composedError{keys: keys}
 			}
 			return nil

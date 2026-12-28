@@ -114,58 +114,137 @@ func archiveChartName(file string) string {
 // prepend image.registry), a parent's override with a registry key, a
 // chart-wide registry of the subchart or a global one of a parent, or a
 // subchart archive whose values are not read.
-func (r *rewriteResult) composedRegistries() map[string]bool {
-	subs := r.subcharts()
+func (r *rewriteResult) composedRegistries(ctx context.Context) (map[string]bool, error) {
+	c := r.composedIndex(ctx)
 	out := map[string]bool{}
 	for _, f := range r.values {
 		if !f.Implied {
 			continue
 		}
 		for _, p := range f.Paths {
-			if p != "" && (r.registryBelow(subs, f.Dir, p) || r.registryAbove(subs, f.Dir, p)) {
+			if p == "" {
+				continue
+			}
+			found, err := c.below(f.Dir, p)
+			if err == nil && !found {
+				found, err = c.above(f.Dir, p)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if found {
 				out[images.ComposedKey(f.Dir, p)] = true
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
-func (r *rewriteResult) registryBelow(subs []subchart, dir, p string) bool {
-	for _, s := range subs {
-		if s.parent != dir {
-			continue
+// composedIndex holds the subcharts and registry key paths of an archive
+// indexed for composedRegistries.
+type composedIndex struct {
+	r *rewriteResult
+	w *annotationWork
+	// children maps a chart directory and a values key of it to the
+	// subcharts Helm passes that key's values to.
+	children map[string]map[string][]subchart
+	// parent is the subchart entry of a chart directory that is not an
+	// archive.
+	parent     map[string]subchart
+	registries map[string]map[string]bool
+}
+
+func (r *rewriteResult) composedIndex(ctx context.Context) composedIndex {
+	c := composedIndex{
+		r:          r,
+		w:          &annotationWork{ctx: ctx, what: "finding registries of other charts"},
+		children:   map[string]map[string][]subchart{},
+		parent:     map[string]subchart{},
+		registries: map[string]map[string]bool{},
+	}
+	for _, s := range r.subcharts() {
+		byKey := c.children[s.parent]
+		if byKey == nil {
+			byKey = map[string][]subchart{}
+			c.children[s.parent] = byKey
 		}
 		for _, k := range s.keys {
-			rest, ok := strings.CutPrefix(p, k+".")
-			if !ok {
-				continue
-			}
+			byKey[k] = append(byKey[k], s)
+		}
+		if !s.archive {
+			c.parent[s.dir] = s
+		}
+	}
+	for dir, l := range r.layouts {
+		set := make(map[string]bool, len(l.values.Registries))
+		for _, p := range l.values.Registries {
+			set[p] = true
+		}
+		c.registries[dir] = set
+	}
+	return c
+}
+
+// below reports whether a subchart of dir gives the image map at values
+// path p of dir a registry.
+func (c composedIndex) below(dir, p string) (bool, error) {
+	byKey := c.children[dir]
+	if byKey == nil {
+		return false, nil
+	}
+	// A key is a prefix of p ending before a dot; looking up each such
+	// prefix keeps this independent of the number of subcharts.
+	for i := 0; i < len(p); i++ {
+		if p[i] != '.' {
+			continue
+		}
+		if err := c.w.spend(annotationStepCost + i); err != nil {
+			return false, err
+		}
+		rest := p[i+1:]
+		for _, s := range byKey[p[:i]] {
 			if s.archive {
-				return true
+				return true, nil
 			}
-			v := r.layouts[s.dir].values
-			if v.ChartRegistry || slices.Contains(v.Registries, rest) || r.registryBelow(subs, s.dir, rest) {
-				return true
+			if err := c.w.spend(annotationStepCost); err != nil {
+				return false, err
+			}
+			if c.r.layouts[s.dir].values.ChartRegistry || c.registries[s.dir][rest] {
+				return true, nil
+			}
+			if found, err := c.below(s.dir, rest); found || err != nil {
+				return found, err
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
-func (r *rewriteResult) registryAbove(subs []subchart, dir, p string) bool {
-	for _, s := range subs {
-		if s.dir != dir || s.archive {
-			continue
+// above reports whether a parent of dir gives the image map at values path p
+// of dir a registry.
+func (c composedIndex) above(dir, p string) (bool, error) {
+	s, ok := c.parent[dir]
+	if !ok {
+		return false, nil
+	}
+	v := c.r.layouts[s.parent].values
+	if v.GlobalRegistry {
+		return true, nil
+	}
+	for _, k := range s.keys {
+		pp := k + "." + p
+		// Aliases multiply the paths at every level.
+		if err := c.w.spend(annotationStepCost + len(pp)); err != nil {
+			return false, err
 		}
-		for _, k := range s.keys {
-			pp := k + "." + p
-			v := r.layouts[s.parent].values
-			if v.GlobalRegistry || slices.Contains(v.Registries, pp) || r.registryAbove(subs, s.parent, pp) {
-				return true
-			}
+		if c.registries[s.parent][pp] {
+			return true, nil
+		}
+		if found, err := c.above(s.parent, pp); found || err != nil {
+			return found, err
 		}
 	}
-	return false
+	return false, nil
 }
 
 // composedError ends a preparation whose values, written before the charts
@@ -189,14 +268,16 @@ const annotationStepCost = 32
 // annotationWork counts the work of the images annotation check.
 type annotationWork struct {
 	ctx context.Context
-	n   int
+	// what names the check in the error that ends it.
+	what string
+	n    int
 }
 
 func (w *annotationWork) spend(n int) error {
 	before := w.n
 	w.n += n
 	if w.n > annotationWorkBudget {
-		return fmt.Errorf("checking the images annotations exceeds its work budget of %d bytes", annotationWorkBudget)
+		return fmt.Errorf("%s exceeds its work budget of %d bytes", w.what, annotationWorkBudget)
 	}
 	if w.n>>16 != before>>16 {
 		return w.ctx.Err()
