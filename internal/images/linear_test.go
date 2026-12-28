@@ -103,3 +103,25 @@ func TestSourceColumnMatchesDecoding(t *testing.T) {
 		}
 	}
 }
+
+// One conflicting reader of a scalar many maps share drops them all, in
+// linear time.
+func TestSharedScalarConflictIsLinear(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("a: {registry: &r docker.io, repository: &n nginx}\n")
+	for i := range 100000 {
+		fmt.Fprintf(&b, "m%d: {registry: *r, repository: *n, tag: \"%d\"}\n", i, i)
+	}
+	b.WriteString("last: {registry: quay.io, repository: *n}\n")
+	src := []byte(b.String())
+	within(t, 5*time.Second, func() {
+		splices, findings, _, err := RewriteValues(t.Context(), src, ".", Options{Mapping: testMapping})
+		if err != nil || len(splices) != 0 {
+			t.Fatalf("%d splices, err %v", len(splices), err)
+		}
+		rep := Resolve(findings, func(string) string { return "" })
+		if len(rep.Rewritten) != 0 || len(rep.Unmapped) != 100002 {
+			t.Errorf("%d rewritten, %d unmapped", len(rep.Rewritten), len(rep.Unmapped))
+		}
+	})
+}

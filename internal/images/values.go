@@ -132,10 +132,13 @@ type scanner struct {
 	// chartRegistry is set by a registry-only key with a registry value: the
 	// templates prepend it to references without a registry.
 	chartRegistry bool
-	// implicit are rewrites of references without a registry, held back
-	// until the whole file is read; see finish.
-	implicit []implicitRewrite
-	layout   Layout
+	// readers are the image maps, and the strings found by their key, with
+	// the scalars they read and the edits they want of them; readersOf
+	// indexes them by scalar, in the order the scalars were first read.
+	readers   []reader
+	readersOf map[*yaml.Node][]int
+	readOrder []*yaml.Node
+	layout    Layout
 	// parents are the places a node is the value of, the first one and one
 	// per alias that refers to it, for its key paths.
 	parents map[*yaml.Node][]parentKey
@@ -153,15 +156,40 @@ type parentKey struct {
 	key     string
 }
 
-type implicitRewrite struct {
+// reader is an image map, a string found by its key or a registry-only key:
+// the scalars it composes a reference from and the edits it wants of them.
+type reader struct {
+	nodes []*yaml.Node
+	// finding is the index of its finding, -1 when it made none.
 	finding int
 	edits   []edit
+	// implicit marks edits that give a reference without a registry
+	// docker.io, held back until the whole file is read; see finish.
+	implicit bool
+	dropped  bool
+}
+
+// read records a reader of the non-nil nodes.
+func (s *scanner) read(r reader, nodes ...*yaml.Node) {
+	i := len(s.readers)
+	for _, n := range nodes {
+		if n == nil || slices.Contains(r.nodes, n) {
+			continue
+		}
+		r.nodes = append(r.nodes, n)
+		if s.readersOf[n] == nil {
+			s.readOrder = append(s.readOrder, n)
+		}
+		s.readersOf[n] = append(s.readersOf[n], i)
+	}
+	s.readers = append(s.readers, r)
 }
 
 func newScanner(ctx context.Context, body []byte, dir string, opt Options) *scanner {
 	return &scanner{ctx: ctx, text: newSource(body), dir: dir, opt: opt,
 		visited: map[*yaml.Node]bool{}, fields: map[*yaml.Node]map[string]*yaml.Node{},
-		parents: map[*yaml.Node][]parentKey{}, paths: map[*yaml.Node][]string{}, nodes: map[int]*yaml.Node{}}
+		parents: map[*yaml.Node][]parentKey{}, paths: map[*yaml.Node][]string{}, nodes: map[int]*yaml.Node{},
+		readersOf: map[*yaml.Node][]int{}}
 }
 
 // maxKeyDepth bounds the keys of a key path. Real values nest a few dozen
@@ -415,6 +443,18 @@ func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml
 	}
 	regNode, hasRegistry := registryOf(fields)
 	hasRegistry = hasRegistry || nearRegistry || emptyRepository
+	// The map reads these scalars whatever comes of it; an edit another
+	// map wants of one changes what this one renders too.
+	start := len(s.findings)
+	var wanted []edit
+	implicit := false
+	defer func(nodes ...*yaml.Node) {
+		r := reader{finding: -1, edits: wanted, implicit: implicit}
+		if len(s.findings) > start {
+			r.finding = start
+		}
+		s.read(r, nodes...)
+	}(regNode, nameNode, imageNode)
 	tagNode := fields["tag"]
 	if tagNode == nil && (composed || emptyRepository) {
 		tagNode = fields["version"]
@@ -561,11 +601,7 @@ func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml
 	}
 	f.Target, f.Library = t, lib
 	s.findings = append(s.findings, f)
-	if hostText == "" && !namespace {
-		s.implicit = append(s.implicit, implicitRewrite{finding: len(s.findings) - 1, edits: edits})
-	} else {
-		s.edits = append(s.edits, edits...)
-	}
+	wanted, implicit = edits, hostText == "" && !namespace
 	return true
 }
 
@@ -596,17 +632,91 @@ func (s *scanner) finish() {
 			return
 		}
 	}
-	for _, r := range s.implicit {
+	for i := range s.readers {
+		r := &s.readers[i]
+		if !r.implicit || r.finding < 0 {
+			continue
+		}
 		f := &s.findings[r.finding]
 		composed := slices.ContainsFunc(f.Paths, func(p string) bool { return s.opt.Composed[ComposedKey(s.dir, p)] })
 		if !s.chartRegistry && !composed {
-			s.edits = append(s.edits, r.edits...)
 			f.Implied = true
 			continue
 		}
+		r.edits = nil
 		f.Reason, f.Target, f.Library = ReasonImplicitDisabled, "", false
 	}
-	s.implicit = nil
+	if s.err = s.shared(); s.err != nil {
+		return
+	}
+	for _, r := range s.readers {
+		if !r.dropped {
+			s.edits = append(s.edits, r.edits...)
+		}
+	}
+}
+
+// shared drops the edits of readers of a scalar that its readers do not all
+// want the same edits of: a: {registry: docker.io, repository: &r nginx} needs
+// library/ inserted into r, b: {registry: quay.io, repository: *r} must keep
+// it. A dropped reader keeps its scalars, so every other reader that wants
+// to edit one of them is dropped as well. Each scalar is settled once it
+// conflicts or nobody wants to edit it, so the work is linear.
+func (s *scanner) shared() error {
+	settled := map[*yaml.Node]bool{}
+	queue := slices.Clone(s.readOrder)
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		if settled[n] {
+			continue
+		}
+		rs := s.readersOf[n]
+		if err := s.spend(len(rs)); err != nil {
+			return err
+		}
+		first, conflict := "", false
+		for j, ri := range rs {
+			w := s.readers[ri].wants(n)
+			if j == 0 {
+				first = w
+			} else if w != first {
+				conflict = true
+			}
+		}
+		if !conflict {
+			settled[n] = first == ""
+			continue
+		}
+		settled[n] = true
+		for _, ri := range rs {
+			r := &s.readers[ri]
+			if r.dropped || len(r.edits) == 0 {
+				continue
+			}
+			r.dropped = true
+			if r.finding >= 0 {
+				f := &s.findings[r.finding]
+				f.Reason, f.Target, f.Library, f.Implied = ReasonSharedValue, "", false, false
+			}
+			queue = append(queue, r.nodes...)
+		}
+	}
+	return nil
+}
+
+// wants returns the edits a reader wants of scalar n as text, empty for none.
+func (r *reader) wants(n *yaml.Node) string {
+	if r.dropped {
+		return ""
+	}
+	var b strings.Builder
+	for _, e := range r.edits {
+		if e.node == n {
+			fmt.Fprintf(&b, "%d\x00%s\x00", e.k, e.repl)
+		}
+	}
+	return b.String()
 }
 
 // rootRegistryKeys handles the registry-only keys of the top level and of
@@ -687,6 +797,15 @@ func (s *scanner) registryOnly(n *yaml.Node) bool {
 	case f.Host == DockerHub && rest == "":
 		f.Reason = ReasonDockerHubRegistry
 	}
+	start := len(s.findings)
+	var wanted []edit
+	defer func() {
+		r := reader{finding: -1, edits: wanted}
+		if len(s.findings) > start {
+			r.finding = start
+		}
+		s.read(r, v)
+	}()
 	if f.Reason != "" {
 		s.findings = append(s.findings, f)
 		return true
@@ -704,7 +823,7 @@ func (s *scanner) registryOnly(n *yaml.Node) bool {
 	}
 	f.Target = t
 	s.findings = append(s.findings, f)
-	s.edits = append(s.edits, e)
+	wanted = []edit{e}
 	return true
 }
 
