@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.2](https://github.com/container-registry/helm-charts-oci-proxy/compare/chart-v2.1.1...chart-v2.1.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **chart:** update appVersion to v2.2.0 ([#158](https://github.com/container-registry/helm-charts-oci-proxy/issues/158)) ([e521592](https://github.com/container-registry/helm-charts-oci-proxy/commit/e521592530b000409e64ae22f7a9f7fceaf793c4))
+
 ## [2.1.1](https://github.com/container-registry/helm-charts-oci-proxy/compare/chart-v2.1.0...chart-v2.1.1) (2026-12-28)
 
 
