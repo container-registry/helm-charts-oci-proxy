@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.1.0](https://github.com/container-registry/helm-charts-oci-proxy/compare/chart-v2.0.6...chart-v2.1.0) (2026-12-28)
+
+
+### Features
+
+* rewrite chart image references to registry mirrors ([#137](https://github.com/container-registry/helm-charts-oci-proxy/issues/137)) ([b2c9bc4](https://github.com/container-registry/helm-charts-oci-proxy/commit/b2c9bc4eb36905df35db1ac5f9a96a2f01afcc66))
+
+
+### Bug Fixes
+
+* **chart:** update appVersion to v2.1.0 ([#150](https://github.com/container-registry/helm-charts-oci-proxy/issues/150)) ([6dd455e](https://github.com/container-registry/helm-charts-oci-proxy/commit/6dd455ef78522e561e1b76cd771b4b69f6e6af36))
+
 ## [2.0.6](https://github.com/container-registry/helm-charts-oci-proxy/compare/chart-v2.0.5...chart-v2.0.6) (2026-11-02)
 
 
