@@ -283,7 +283,7 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
   survives deletion of the project; a project re-created under the same name serves the index from Redis and
   never stores it. Harbor bug, not ours; reported separately.
 - Retention: a pre-warm GET counts as a pull for Harbor's `nDaysSinceLastPull`. On Harbor 2.17 (2026-12-28) images
-  requested only by the pre-warmer got a `pull_time`, some of them shortly after they were stored.
+  requested only by the pre-warmer got a `pull_time`, the time of the request. A retention run was not observed.
 
 ## Decisions (2026-11-30)
 
@@ -498,8 +498,7 @@ Decision 21 changed it.
     the same in goharbor `d6fb13fa7a` and in the container-registry fork) Harbor waits up to 10 x 20 s for the blobs a manifest names, then
     fetches the missing ones with `putBlobToLocal` and pushes the manifest. `PREWARM_BLOBS=false` therefore costs the
     same storage and upstream traffic and only delays the artifact; platforms are what a filter could save. This is read
-    from the source; the current client has not been observed against a running Harbor, and whether its GETs count for
-    `nDaysSinceLastPull` retention is answered under "Risks".
+    from the source. For `nDaysSinceLastPull` retention see "Risks".
 
 26. **`IMAGE_MIRRORS` keys may carry a repository prefix, and `-` excludes.** The longest prefix wins on whole segments,
     also over a host from Harbor. `-` was no valid target before and an empty target stays an error, because it is what
