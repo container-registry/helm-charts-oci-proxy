@@ -196,7 +196,7 @@ A variable that is set but empty is treated as unset. An invalid value stops the
 * `REWRITE_IMAGES` - rewrites the registry of container images in chart `values.yaml` files and `images` annotations, see [Image Rewriting](#image-rewriting). Requires `IMAGE_MIRRORS` or `HARBOR_URL`. Default is `false`.
 * `IMAGE_MIRRORS` - static image mapping, comma-separated `<registry host>[/<repository prefix>]=<target>`, for example `quay.io=harbor.example.com/quay-proxy`. The longest matching prefix wins, also over a host mapped by Harbor; the target `-` excludes.
 * `HARBOR_URL` - `https://host[:port]` (or `http://`) of a Harbor whose proxy cache projects are read as the image mapping. Requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`; the proxy refuses to start without them. With `http://` the credentials are sent unencrypted.
-* The other image rewriting settings (`REWRITE_IMPLICIT_REGISTRY`, `IMAGE_MAPPING_TTL`, `PREWARM_*`, `AUTO_PROVISION_*`) are listed in the [image proxying guide](docs/image-proxying.md#12-configuration-reference).
+* The other image rewriting settings (`REWRITE_IMPLICIT_REGISTRY`, `IMAGE_MAPPING_TTL`, `PREWARM_*`, `AUTO_PROVISION_*`) are listed in the [image proxying reference](docs/image-proxying-reference.md#12-configuration-reference).
 * `DIAG_ADDR` - address (e.g. `127.0.0.1:9001`) for a separate diagnostics listener serving `/debug/pprof/` and `/debug/vars` (expvar: Go memstats, index cache metrics, index parses, charts prepared, layers streamed). Unset by default, which disables the listener. Never expose it through the public ingress.
 
 ### Dependency URL Rewriting

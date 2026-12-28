@@ -1,8 +1,9 @@
 # Acceptance specs: image proxying
 
-Executable specification of [docs/image-proxying.md](../../docs/image-proxying.md), written with
-[godog](https://github.com/cucumber/godog). One feature file per guide chapter with a testable outcome,
-in `features/`, named after the chapter; see [Status](#status).
+Executable specification of [docs/image-proxying-reference.md](../../docs/image-proxying-reference.md), written with
+[godog](https://github.com/cucumber/godog). One feature file per chapter with a testable outcome, in `features/`,
+named after the chapter; "guide" below means that document. The short [user guide](../../docs/image-proxying.md)
+uses the behaviour of chapters 3, 4 and 10. See [Status](#status).
 
 ## Running
 

@@ -1,6 +1,6 @@
 //go:build acceptance
 
-// Package acceptance holds the executable specification of docs/image-proxying.md.
+// Package acceptance holds the executable specification of docs/image-proxying-reference.md.
 // Run it with: go test -tags acceptance ./test/acceptance/...
 package acceptance
 
