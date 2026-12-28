@@ -12,9 +12,12 @@ import (
 // Annotations of the served OCI manifest that list what happened to a chart's
 // images.
 const (
-	AnnotationImagesRewritten = "io.container-registry.chartproxy.images.rewritten"
-	AnnotationImagesUnmapped  = "io.container-registry.chartproxy.images.unmapped"
+	AnnotationImagesRewritten = proxyAnnotationPrefix + "images.rewritten"
+	AnnotationImagesUnmapped  = proxyAnnotationPrefix + "images.unmapped"
 )
+
+// proxyAnnotationPrefix starts every manifest annotation only the proxy sets.
+const proxyAnnotationPrefix = "io.container-registry.chartproxy."
 
 var (
 	imagesRewritten      = expvar.NewInt("images_rewritten")
