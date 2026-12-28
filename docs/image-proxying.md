@@ -48,7 +48,9 @@ When `REWRITE_IMAGES=true`, every chart version the proxy prepares goes through 
 1. **Discover.** The proxy walks `values.yaml` of the chart and of every subchart directory under `charts/`, and
    collects image references from the keys `registry`, `repository`, `image`, `tag` and `digest`, including
    single-string forms such as `image: "ghcr.io/x/y:1"`, and from the other layouts listed in
-   [Supported layouts](#supported-layouts). YAML anchors, aliases and `<<` merge keys are followed.
+   [Supported layouts](#supported-layouts). YAML anchors, aliases and `<<` merge keys are followed; merge keys
+   resolve as Helm resolves them, in document order, so a later key or `<<` overrides an earlier one and of a
+   `<<` list the earlier entries win.
    It also reads the `images`, `artifacthub.io/images` and `helm.sh/images` annotations of `Chart.yaml`.
 2. **Map.** Each reference's registry host is looked up in the mapping, a table of
    `upstream registry host -> target`. A target is `host[:port][/path]`, for example
@@ -86,10 +88,13 @@ the examples, `quay.io` and `ghcr.io` are mapped.
 | Camel-case key ending in `Image` holding a reference | linkerd `controllerImage: cr.l5d.io/linkerd/controller`, `pauseImage: "registry.k8s.io/pause:3.2"`; headlamp `baseImage: node:lts-alpine` | the registry part of the string |
 | Reference strings as children of an `image` or `images` map that is no image itself, optional shared `tag` | cubefs `image.csi_driver: ghcr.io/cubefs/cfs-csi-driver:3.2.0.150.0`; keda-add-ons-http `images.operator: ghcr.io/kedacore/http-add-on-operator` | the registry part of the string |
 | `registry` without a host, a Docker Hub namespace | linkerd-viz `prometheus.image.registry: prom` | unless `REWRITE_IMPLICIT_REGISTRY=false`: the target is inserted, `prom` becomes `<target>/prom` |
+| `repository` and `image` strings in one map, rendered `repository/image:version` (gpu-operator); `version` is the tag when there is no `tag` key | gpu-operator `toolkit: {repository: nvcr.io/nvidia/k8s, image: container-toolkit, version: v1.20.3}` | the host in `repository`; a `repository` without a host is a Docker Hub namespace as for `registry`, an empty one a registry left to the user (`implicit-registry-disabled`). With a `registry` key as well, or an `image` with a host, the map is reported as `ambiguous-image-keys` |
 
 For the two key-shape layouts a string counts as a reference only when it has a registry host, or a tag or digest:
 `defaultImage: default` is not one. Without a host it follows the implicit docker.io rule
-([chapter 7](#7-implicit-dockerio-images)).
+([chapter 7](#7-implicit-dockerio-images)), which treats a `registry`, `hub` or `defaultRegistry` key of the map the
+string sits in as a sibling: `images: {registry: quay.io, operator: org/operator:v1.2}` may render as
+`{{ .registry }}/{{ .operator }}`.
 
 These look similar and are deliberately **not** rewritten:
 
@@ -110,6 +115,10 @@ These look similar and are deliberately **not** rewritten:
 - The repository path is never flattened or shortened. `quay.io/jetstack/x` becomes `<target>/jetstack/x`.
 - A Docker Hub repository with a single path segment gets `library/` inserted: `docker.io/nginx` becomes
   `harbor.example.com/dockerhub-proxy/library/nginx`.
+- A value shared through a YAML anchor is rewritten only when every image map that reads it needs the same
+  rewrite of it. `a: {registry: docker.io, repository: &r nginx}` needs `library/` in `r`, which
+  `b: {registry: quay.io, repository: *r}` must not get; both, and every map that shares another value with one of
+  them, are left unchanged and reported with reason `shared-value`.
 - Registries or repositories containing `{{` (templates), block scalars, and values with escape sequences in the
   registry part are skipped and reported. A templated `tag` or `digest` does not stop the rewrite of a static
   registry. Values containing `://` are URLs, not image references, and are ignored.
@@ -120,7 +129,9 @@ These look similar and are deliberately **not** rewritten:
   `REWRITE_DEPENDENCIES=true` its dependencies are still rewritten. A chart is never refused because of image
   rewriting. Rewriting fails when `values.yaml` does not parse with the proxy's YAML parser although Helm's parses
   it, or when one mapping repeats one of the keys `registry`, `repository`, `image`, `tag` or `digest`: which value Helm uses then depends
-  on its YAML parser, so the proxy does not guess. As a safety net, every file the rewrite changed is parsed again
+  on its YAML parser, so the proxy does not guess. It also fails when a key path in `values.yaml` is deeper than 128
+  keys, or when discovery in one file exceeds its work budget (4 Mi steps: nodes visited, keys copied by merges and
+  bytes of key paths), which only crafted charts reach. As a safety net, every file the rewrite changed is parsed again
   with Helm's YAML parser; a file that no longer parses fails the image rewrite of the chart the same way.
 - A chart whose `values.yaml` Helm cannot parse is invalid with or without image rewriting. It is answered with
   `502` as with `REWRITE_IMAGES=false`, after a single download, and does not count as an image rewrite failure.
@@ -328,10 +339,12 @@ Reasons in `unmapped`:
 | `template` | the value contains `{{` |
 | `block-scalar` | the value is a YAML block scalar |
 | `escaped` | the registry part contains an escape sequence |
-| `implicit-registry-disabled` | the reference has no registry and `REWRITE_IMPLICIT_REGISTRY=false`, or its registry comes from another key: a sibling `registry` key, a registry-only key, or the same image map in a parent chart or subchart (chapter 7) |
+| `implicit-registry-disabled` | the reference has no registry and `REWRITE_IMPLICIT_REGISTRY=false`, or its registry comes from another key: a sibling `registry` key (also of the map a reference found by its key sits in), an empty `repository` next to `image`, a registry-only key, or the same image map in a parent chart or subchart (chapter 7) |
 | `nested-archive` | `from` is a `charts/*.tgz` archive inside the chart; it is passed through unchanged |
 | `images-annotation` | the chart's `images` annotation could not be rewritten to match its rewritten `values.yaml` (chapter 5), so none of the chart's images was rewritten |
 | `docker-hub-registry-only` | `from` is the value of a registry-only key that names Docker Hub without a namespace, and `docker.io` is mapped; see [Supported layouts](#supported-layouts) |
+| `shared-value` | the registry or repository is a YAML anchor that another image map reads and needs rewritten differently or not at all ([Rules](#rules-that-hold-for-every-chart)) |
+| `ambiguous-image-keys` | the map has `registry`, `repository` and `image` strings, or `repository` and an `image` with a host; `from` joins them without tag |
 
 A registry-only key without a mapping is listed with its value, for example
 `{"from": "cr.l5d.io/linkerd", "reason": "no-mapping"}`; auto-provisioning (chapter 9) sees its host. Images whose

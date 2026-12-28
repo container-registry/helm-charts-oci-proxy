@@ -580,3 +580,26 @@ artifact-hub, gitea). Cause: the parent chart overrides a subchart's `image.repo
 subchart directory's own `registry` is rewritten as well. Implicit rewriting therefore stays off by default
 (Decision 3, superseded by decision 21 after decision 20 removed these doubled registries). The missed images are `busybox` and similar in `templates/` test pods, and keys outside the walked set
 (`hub` in istio, `name` in jupyterhub and datadog).
+
+Code review rework (2026-12-28):
+
+- **Bounded work on crafted charts.** Key paths were cached for every ancestor of an image map, outside the work
+  budget: 4000 levels of 100-byte keys (1.6 KB gzipped) took 818 MB. Paths deeper than 128 keys now fail the
+  file's image rewrite and every path byte is charged to the budget; 1500 levels allocate 3 MB. Locating a value
+  decoded its line from column 1, quadratic on one-line YAML (a 5.2 MB one-line `images` annotation held a
+  preparation slot for 10 minutes); lines now get a mark every 256 characters, and 20000 values on one line take
+  under 0.2 s. Registry key paths are deduplicated with a set (100k maps: 16.5 s before, under 1 s). The images
+  annotation check indexes values findings by chart directory and first key, charges every finding and prefix it
+  looks at (32 bytes each) and checks the context: 20000 annotated subcharts with 20000 parent findings took 22 s
+  before, 0.04 s now, and the `global` variant fails the budget in 0.3 s.
+- **Merge keys in Helm's order.** sigs.k8s.io/yaml applies the pairs of a mapping in document order: a later key or
+  `<<` overrides an earlier one, and of a `<<` list the earlier entries win. Own keys used to win, so
+  `{registry: docker.io, repository: nginx, <<: *quay}` was rewritten as Docker Hub.
+- **Shared anchors.** Every image map records the scalars it reads and the edits it wants of them; a scalar whose
+  readers disagree is left unchanged, its readers are reported `shared-value`, and the drop spreads through the
+  other scalars of a dropped reader. 131 cached real charts give the same report with and without this.
+- **gpu-operator layout.** `repository` and `image` in one map compose as `repository/image:version`, the repository
+  in the place of a registry key. Before, `docker.io/nvidia` got `library/` and `nvcr.io/nvidia` was reported as
+  `nvcr.io/nvidia:<appVersion>`.
+- **References found by key next to a registry key** (`images: {registry: quay.io, operator: org/op:v1}`) no longer
+  get an implied docker.io, which rendered `quay.io/<target>/org/op:v1`.
