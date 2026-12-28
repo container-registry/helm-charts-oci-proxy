@@ -393,8 +393,16 @@ func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml
 		}()
 	}
 	nameNode, byName := strScalar(fields["repository"]), false
+	imageNode := strScalar(fields["image"])
+	// gpu-operator renders repository/image:version, the repository holding
+	// the registry and namespace; the repository then takes the place of a
+	// registry key.
+	composed := nameNode != nil && nameNode.Value != "" && imageNode != nil && imageNode.Value != ""
+	// An empty repository there is a registry left to the user, as an
+	// empty registry key is (gpu-operator vgpuManager).
+	emptyRepository := nameNode != nil && nameNode.Value == "" && imageNode != nil && imageNode.Value != ""
 	if nameNode == nil || nameNode.Value == "" {
-		nameNode = strScalar(fields["image"])
+		nameNode = imageNode
 	}
 	if nameNode == nil || nameNode.Value == "" {
 		nameNode, byName = strScalar(fields["name"]), true
@@ -406,8 +414,27 @@ func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml
 		return false
 	}
 	regNode, hasRegistry := registryOf(fields)
-	hasRegistry = hasRegistry || nearRegistry
+	hasRegistry = hasRegistry || nearRegistry || emptyRepository
 	tagNode := fields["tag"]
+	if tagNode == nil && (composed || emptyRepository) {
+		tagNode = fields["version"]
+	}
+	if composed {
+		if strings.Contains(nameNode.Value, "://") || strings.Contains(imageNode.Value, "://") {
+			return true
+		}
+		// A registry key besides both, or an image with a host, leaves more
+		// than one way to compose them.
+		if _, _, ok := splitHost(imageNode.Value); hasRegistry || ok {
+			reg := ""
+			if regNode != nil {
+				reg = regNode.Value
+			}
+			s.skip(joinRegistry(joinRegistry(reg, nameNode.Value), imageNode.Value), "", ReasonAmbiguous)
+			return true
+		}
+		regNode, nameNode = nameNode, imageNode
+	}
 	if _, ok := helmTag(tagNode); !ok {
 		tagNode = nil
 	}

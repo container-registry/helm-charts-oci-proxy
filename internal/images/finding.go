@@ -18,6 +18,9 @@ const (
 	// without a namespace: an official image needs "library/" in front of a
 	// repository the key does not show.
 	ReasonDockerHubRegistry = "docker-hub-registry-only"
+	// ReasonAmbiguous marks a map with registry, repository and image
+	// strings, whose templates may compose them in more than one way.
+	ReasonAmbiguous = "ambiguous-image-keys"
 )
 
 // Finding is one image reference found in a chart, rewritten or not. Its
