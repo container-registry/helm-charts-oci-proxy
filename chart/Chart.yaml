@@ -4,7 +4,7 @@ description: Transparently proxy and transform Chart Repository styled Helm
   Charts as OCI artifacts. Now you can address any public Chart Repository
   styled Helm Chart as an OCI image.
 type: application
-version: 2.1.0
+version: 2.1.1
 home: https://github.com/container-registry/helm-charts-oci-proxy
 # Not next to version: the appVersion bot PR and the chart release PR would edit adjacent lines and conflict.
 appVersion: "v2.1.1"
