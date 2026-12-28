@@ -1,0 +1,43 @@
+# istio ztunnel: hub is the registry.
+ztunnel:
+  hub: docker.io/istio
+  tag: 1.31.0
+  image: ztunnel
+
+# kyverno: defaultRegistry applies while registry is null.
+kyverno:
+  image:
+    registry: ~
+    defaultRegistry: ghcr.io
+    repository: kyverno/readiness-checker
+    tag: v0.1.0
+
+# grafana: a static registry next to a templated tag.
+grafana:
+  image:
+    registry: docker.io
+    repository: grafana/grafana
+    tag: "{{ .Chart.AppVersion }}-distroless"
+
+# linkerd: the reference is in name, and in a key ending in Image.
+proxy:
+  image:
+    name: cr.l5d.io/linkerd/proxy
+    pullPolicy: ""
+controllerImage: cr.l5d.io/linkerd/controller
+
+# keda-add-ons-http: references under images with a shared tag.
+images:
+  tag: ""
+  operator: ghcr.io/kedacore/http-add-on-operator
+
+# cubefs: a reference without registry under image.
+image:
+  server: chubaofs/cfs-server:3.2.0
+
+# linkerd-viz: a registry without host is a Docker Hub namespace.
+prometheus:
+  image:
+    registry: prom
+    name: prometheus
+    tag: v2.55.1

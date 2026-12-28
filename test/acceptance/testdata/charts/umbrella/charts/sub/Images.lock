@@ -1,0 +1,15 @@
+apiVersion: v0
+kind: ImagesLock
+metadata:
+  generatedAt: "2026-10-21T08:00:00.000000000Z"
+  generatedBy: Distribution Tooling for Helm
+chart:
+  name: sub
+  version: 0.1.0
+images:
+  - name: sub
+    image: quay.io/org/sub:2
+    chart: sub
+    digests:
+      - digest: sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        arch: linux/amd64

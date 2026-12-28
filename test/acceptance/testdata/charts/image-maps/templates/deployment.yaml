@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-image-maps
+spec:
+  template:
+    spec:
+      containers:
+        - name: ztunnel
+          image: "{{ .Values.ztunnel.hub }}/{{ .Values.ztunnel.image }}:{{ .Values.ztunnel.tag }}"
+        - name: kyverno
+          image: "{{ .Values.kyverno.image.registry | default .Values.kyverno.image.defaultRegistry }}/{{ .Values.kyverno.image.repository }}:{{ .Values.kyverno.image.tag }}"
+        - name: grafana
+          image: "{{ .Values.grafana.image.registry }}/{{ .Values.grafana.image.repository }}:{{ tpl .Values.grafana.image.tag . }}"
+        - name: proxy
+          image: "{{ .Values.proxy.image.name }}:{{ .Chart.AppVersion }}"
+        - name: controller
+          image: "{{ .Values.controllerImage }}:{{ .Chart.AppVersion }}"
+        - name: operator
+          image: "{{ .Values.images.operator }}:{{ .Values.images.tag | default .Chart.AppVersion }}"
+        - name: server
+          image: "{{ .Values.image.server }}"
+        - name: prometheus
+          image: "{{ .Values.prometheus.image.registry }}/{{ .Values.prometheus.image.name }}:{{ .Values.prometheus.image.tag }}"

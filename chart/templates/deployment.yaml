@@ -77,6 +77,9 @@ spec:
             {{- range $key, $value := .Values.app.env_vars }}
             - name: {{ $key }}
               value: {{ $value | quote}}{{- end }}
+            {{- with .Values.extraEnv }}
+              {{- toYaml . | nindent 12 }}
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /var/data

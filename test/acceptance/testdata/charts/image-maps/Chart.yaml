@@ -1,0 +1,9 @@
+apiVersion: v2
+name: image-maps
+version: 0.1.0
+appVersion: "12.0.0"
+description: Image map layouts of the image proxying guide, chapter 1, modeled on istio, kyverno, grafana, linkerd, keda-add-ons-http and cubefs.
+annotations:
+  helm.sh/images: |
+    - name: ztunnel
+      image: docker.io/istio/ztunnel:1.31.0

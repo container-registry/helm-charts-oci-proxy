@@ -1,0 +1,4 @@
+apiVersion: v2
+name: own
+version: 0.1.0
+description: Images on the Harbor host and on a static mirror target, which auto-provisioning skips (chapter 9).

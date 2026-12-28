@@ -1,0 +1,45 @@
+---
+name: Acceptance
+
+# Not a job in ci.yml: that workflow ignores chart/**, which these specs render.
+on:
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      # Release PRs only touch these (CHANGELOG.md is covered by '**.md').
+      - '.release-please-manifest.json'
+      - 'release-please-config.json'
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '.release-please-manifest.json'
+      - 'release-please-config.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acceptance-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          go: 'true'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Acceptance specs
+        run: task app:acceptance

@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-valkey-primary
+spec:
+  selector:
+    matchLabels:
+      app: valkey
+  serviceName: {{ .Release.Name }}-valkey
+  template:
+    metadata:
+      labels:
+        app: valkey
+    spec:
+      containers:
+        - name: valkey
+          image: {{ include "common.images.image" (dict "imageRoot" .Values.image "global" .Values.global) }}
+        {{- if .Values.sentinel.enabled }}
+        - name: sentinel
+          image: {{ include "common.images.image" (dict "imageRoot" .Values.sentinel.image "global" .Values.global) }}
+        {{- end }}
+        {{- if .Values.metrics.enabled }}
+        - name: metrics
+          image: {{ include "common.images.image" (dict "imageRoot" .Values.metrics.image "global" .Values.global) }}
+        {{- end }}
