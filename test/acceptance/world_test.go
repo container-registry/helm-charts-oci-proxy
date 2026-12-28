@@ -34,7 +34,8 @@ type world struct {
 
 	connect   *connectProxy
 	harbor    *harborAPI
-	fake      *fakeHarbor // nil against a real Harbor (@harbor)
+	fake      *fakeHarbor   // nil against a real Harbor (@harbor)
+	shared    *sharedHarbor // nil against the fake Harbor
 	harborSrv *httptest.Server
 	mirror    *recordingRegistry
 	mirrorSrv *httptest.Server
@@ -102,8 +103,17 @@ func (w *world) setUp(s *godog.Scenario) error {
 		if w.harbor, err = realHarborFromEnv(w.upstreamClient()); err != nil {
 			return err
 		}
-		w.harbor.preexisting, err = w.harbor.names()
-		return err
+		if w.shared, err = newSharedHarbor(w.harbor.base); err != nil {
+			return err
+		}
+		w.harborSrv = startTLSServer(w.shared)
+		w.connect.route(w.harbor.host(), w.harborSrv)
+		existing, err := w.harbor.names()
+		if err != nil {
+			return err
+		}
+		w.shared.setExisting(existing)
+		return nil
 	}
 	w.fake = newFakeHarbor()
 	w.harborSrv = startTLSServer(w.fake)
@@ -113,17 +123,19 @@ func (w *world) setUp(s *godog.Scenario) error {
 }
 
 // tearDown fails the scenario when a real Harbor cannot be cleaned up, as
-// the next run would count what is left as preexisting.
+// the next run would take what is left for somebody else's.
 func (w *world) tearDown() error {
 	w.stopProxy()
 	var cleanErr error
-	if w.fake == nil && w.harbor != nil && w.harbor.preexisting != nil {
-		if err := w.harbor.cleanUp(); err != nil {
+	if w.shared != nil {
+		if err := w.harbor.cleanUp(w.shared.createdNames()); err != nil {
 			cleanErr = fmt.Errorf("cleaning up Harbor: %w", err)
 		}
 	}
 	if w.harborSrv != nil {
 		w.harborSrv.Close()
+	}
+	if w.fake != nil {
 		w.fake.reg.close()
 	}
 	if w.mirrorSrv != nil {

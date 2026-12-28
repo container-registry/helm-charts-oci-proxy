@@ -66,10 +66,14 @@ func newTestCA(dir string) (*testCA, error) {
 	if err != nil {
 		return nil, err
 	}
+	names := []string{hostJetstack, hostCharts, hostHarbor, hostMirror, "localhost"}
+	if u, err := url.Parse(os.Getenv("ACCEPTANCE_HARBOR_URL")); err == nil && u.Hostname() != "" {
+		names = append(names, u.Hostname())
+	}
 	leafTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "chartproxy acceptance upstreams"},
-		DNSNames:     []string{hostJetstack, hostCharts, hostHarbor, hostMirror, "localhost"},
+		DNSNames:     names,
 		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.Add(48 * time.Hour),
