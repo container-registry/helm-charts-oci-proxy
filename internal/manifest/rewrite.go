@@ -336,7 +336,7 @@ func (r rewriteResult) checkAnnotations(ctx context.Context) error {
 		if err == nil {
 			// Each finding is searched for in both texts; an untrusted chart
 			// could otherwise make this quadratic in its size.
-			err = w.spend(len(values) * (annotationStepCost + len(a.before) + len(a.after)))
+			err = w.spend(int64(len(values)) * (annotationStepCost + int64(len(a.before)) + int64(len(a.after))))
 		}
 		if err != nil {
 			if ctx.Err() != nil {

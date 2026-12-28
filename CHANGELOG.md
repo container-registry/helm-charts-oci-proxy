@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.1.1](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.1.0...v2.1.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* build with Go 1.27.5 ([#152](https://github.com/container-registry/helm-charts-oci-proxy/issues/152)) ([2adb999](https://github.com/container-registry/helm-charts-oci-proxy/commit/2adb9996d4080b571a33f9e76d19488e12f853a9))
+* count image annotation work in int64 and by size ([#154](https://github.com/container-registry/helm-charts-oci-proxy/issues/154)) ([317b15d](https://github.com/container-registry/helm-charts-oci-proxy/commit/317b15d71bd7e3bd6e0c21065bb1a946d66bdb53))
+
 ## [2.1.0](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.0.1...v2.1.0) (2026-12-28)
 
 
