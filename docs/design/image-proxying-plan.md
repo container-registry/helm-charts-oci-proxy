@@ -185,7 +185,7 @@ reason). Clients ignore unknown annotations; tests and the bulk check read them.
 | `IMAGE_MIRRORS` | `` | `docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy` |
 | `HARBOR_URL` | `` | enables Harbor discovery; target host = its host |
 | `HARBOR_USERNAME` / `HARBOR_PASSWORD` | `` | system robot, see permissions below |
-| `REWRITE_IMPLICIT_REGISTRY` | `false` | also rewrite images with no registry anywhere (implicit `docker.io`) |
+| `REWRITE_IMPLICIT_REGISTRY` | `true` (`false` until decision 21) | also rewrite images with no registry anywhere (implicit `docker.io`) |
 | `IMAGE_MAPPING_TTL` | `300` s | Harbor mapping cache |
 | `PREWARM_IMAGES` | `false` | warm manifests after rewrite |
 | `PREWARM_BLOBS` | `false` | also GET blobs |
@@ -289,7 +289,7 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
 2. Acceptance tests: godog (`github.com/cucumber/godog`) in `test/acceptance`, run by `go test`,
    features mirror the user guide chapters. Requested explicitly; unit tests stay plain Go.
 3. Implicit-registry rewriting is behind `REWRITE_IMPLICIT_REGISTRY` (default `false`) until the
-   bulk check shows no doubled registries.
+   bulk check shows no doubled registries. Superseded by decision 21: the default is now `true`.
 4. Docker Hub host folding also covers `hub.docker.com`, the URL a Harbor `docker-hub` endpoint
    carries; without it a Harbor Docker Hub project never matches.
 5. Manifest annotations are omitted when empty. `rewritten` holds one entry per distinct
@@ -429,6 +429,23 @@ coverage is 96.1% (default) and 95.1% (implicit on); the difference is 4 images 
 Evidence on the default of `REWRITE_IMPLICIT_REGISTRY` (Decision 3 asked for no doubled registries): with `true`
 there are now 0 doubled registries and 0 wrong references over the 185 rendered charts, rewrite coverage is 21.4
 points higher, and no chart is worse than with `false`. The default stays `false` until it is changed by decision.
+Decision 21 changed it.
+
+## Decisions (2026-12-28): implicit docker.io on by default
+
+21. **`REWRITE_IMPLICIT_REGISTRY` defaults to `true`.** Decision 3 kept implicit rewriting off until the bulk check
+    showed no doubled registries. Decision 20 removed the last ones (a parent overriding a subchart's repository),
+    and the bulk check of 2026-12-20 (`hack/cncf-e2e -set popular,graduated`, 197 charts checked, 185 rendered, mirrors
+    for docker.io, quay.io, ghcr.io and registry.k8s.io) gives, over the images of mirrored registries:
+
+    | Setting | Rewritten | Doubled | Wrong |
+    |---|---|---|---|
+    | `REWRITE_IMPLICIT_REGISTRY=false` | 251 of 365 (68.8%) | 0 | 0 |
+    | `REWRITE_IMPLICIT_REGISTRY=true` | 330 of 366 (90.2%) | 0 | 0 |
+
+    No chart is worse with `true` than with `false`. An operator who meets a chart that hard-codes a registry in a
+    template, which discovery cannot see, sets `REWRITE_IMPLICIT_REGISTRY=false`. Decision 3 and the "stays off by
+    default" notes below record the earlier state.
 
 ## Memory check (2026-12-20)
 
@@ -441,7 +458,7 @@ recent versions per chart (3371, of which 3354 could be prepared), 8 sweepers in
 blob GET 1 s after 10% of the manifests (317), 3885 requests in all. The mirror (63 hosts, 3370 chart archives, 286 MB) serves with 20 ms latency.
 The proxy ran as in production (deploy/prod/helmrelease.yaml): `--memory=1g`, `GOMEMLIMIT=700MiB`, 4 CPUs, no
 pre-warm. Images on means `REWRITE_IMAGES=true` with `IMAGE_MIRRORS` for docker.io, quay.io, ghcr.io and
-registry.k8s.io, `REWRITE_IMPLICIT_REGISTRY` at its default.
+registry.k8s.io, `REWRITE_IMPLICIT_REGISTRY` at its default, then `false`.
 
 | Run | cgroup peak (memory.peak) | Go heap in use, highest / median sample | GC cycles | GC pause total | Allocated |
 |---|---|---|---|---|---|
@@ -561,5 +578,5 @@ quay.io, ghcr.io, registry.k8s.io): walk coverage 93.1% with 24 missed images an
 `REWRITE_IMPLICIT_REGISTRY=true` also 93.1% and 24 missed, but 5 doubled registries in 3 charts (airflow,
 artifact-hub, gitea). Cause: the parent chart overrides a subchart's `image.repository` without `registry`, and the
 subchart directory's own `registry` is rewritten as well. Implicit rewriting therefore stays off by default
-(Decision 3). The missed images are `busybox` and similar in `templates/` test pods, and keys outside the walked set
+(Decision 3, superseded by decision 21 after decision 20 removed these doubled registries). The missed images are `busybox` and similar in `templates/` test pods, and keys outside the walked set
 (`hub` in istio, `name` in jupyterhub and datadog).

@@ -136,14 +136,15 @@ Feature: 1. Concepts and how it works
       image: "harbor.example.com/l5d-proxy/linkerd/proxy:12.0.0"
       image: "harbor.example.com/l5d-proxy/linkerd/controller:12.0.0"
       image: "harbor.example.com/ghcr-proxy/kedacore/http-add-on-operator:12.0.0"
-      image: "chubaofs/cfs-server:3.2.0"
-      image: "prom/prometheus:v2.55.1"
+      image: "harbor.example.com/dockerhub-proxy/chubaofs/cfs-server:3.2.0"
+      image: "harbor.example.com/dockerhub-proxy/prom/prometheus:v2.55.1"
       """
     And the annotation "rewritten" contains:
       """
       [{"from": "docker.io/grafana/grafana", "to": "harbor.example.com/dockerhub-proxy/grafana/grafana"}]
       """
-    And the annotation "unmapped" contains an entry from "chubaofs/cfs-server:3.2.0" with reason "implicit-registry-disabled"
-    And the annotation "unmapped" contains an entry from "prom/prometheus:v2.55.1" with reason "implicit-registry-disabled"
+    And the annotation "rewritten" contains an entry to "harbor.example.com/dockerhub-proxy/chubaofs/cfs-server:3.2.0"
+    And the annotation "rewritten" contains an entry to "harbor.example.com/dockerhub-proxy/prom/prometheus:v2.55.1"
+    And the manifest has no annotation "io.container-registry.chartproxy.images.unmapped"
     When I pull "charts.example.com/fixtures/image-maps" version "0.1.0" through the proxy
     Then the pulled chart's "Chart.yaml" contains the line "image: harbor.example.com/dockerhub-proxy/istio/ztunnel:1.31.0"

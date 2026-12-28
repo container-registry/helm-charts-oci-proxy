@@ -19,12 +19,39 @@ func TestImageConfigDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	ic := c.images
-	if ic.rewrite || ic.implicit || ic.prewarm || ic.prewarmBlobs || ic.autoProvision || ic.mappingTTL != 300*time.Second || ic.prewarmConcurrency != 4 ||
+	if ic.rewrite || !ic.implicit || ic.prewarm || ic.prewarmBlobs || ic.autoProvision || ic.mappingTTL != 300*time.Second || ic.prewarmConcurrency != 4 ||
 		ic.prewarmReference != prewarm.ReferenceDigest {
 		t.Errorf("defaults %+v", ic)
 	}
 	if b, err := ic.build(t.Context(), log.New(io.Discard, "", 0)); b != nil || err != nil {
 		t.Errorf("REWRITE_IMAGES=false built %v, %v", b, err)
+	}
+}
+
+func TestImplicitRegistrySetting(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"", true}, {"true", true}, {"false", false}} {
+		t.Run("REWRITE_IMPLICIT_REGISTRY="+tc.value, func(t *testing.T) {
+			clearServeEnv(t)
+			t.Setenv("REWRITE_IMAGES", "true")
+			t.Setenv("IMAGE_MIRRORS", "docker.io=harbor.example.com/dockerhub-proxy")
+			if tc.value != "" {
+				t.Setenv("REWRITE_IMPLICIT_REGISTRY", tc.value)
+			}
+			c, err := loadServeConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := c.images.build(t.Context(), log.New(io.Discard, "", 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b.Implicit != tc.want {
+				t.Errorf("Implicit = %v, want %v", b.Implicit, tc.want)
+			}
+		})
 	}
 }
 

@@ -85,7 +85,7 @@ the examples, `quay.io` and `ghcr.io` are mapped.
 | Static registry with a templated `tag` or `digest` | grafana `registry: docker.io`, `tag: "{{ .Chart.AppVersion }}-distroless"` | the registry; the reference is reported without the templated part |
 | Camel-case key ending in `Image` holding a reference | linkerd `controllerImage: cr.l5d.io/linkerd/controller`, `pauseImage: "registry.k8s.io/pause:3.2"`; headlamp `baseImage: node:lts-alpine` | the registry part of the string |
 | Reference strings as children of an `image` or `images` map that is no image itself, optional shared `tag` | cubefs `image.csi_driver: ghcr.io/cubefs/cfs-csi-driver:3.2.0.150.0`; keda-add-ons-http `images.operator: ghcr.io/kedacore/http-add-on-operator` | the registry part of the string |
-| `registry` without a host, a Docker Hub namespace | linkerd-viz `prometheus.image.registry: prom` | with `REWRITE_IMPLICIT_REGISTRY=true` only: the target is inserted, `prom` becomes `<target>/prom` |
+| `registry` without a host, a Docker Hub namespace | linkerd-viz `prometheus.image.registry: prom` | unless `REWRITE_IMPLICIT_REGISTRY=false`: the target is inserted, `prom` becomes `<target>/prom` |
 
 For the two key-shape layouts a string counts as a reference only when it has a registry host, or a tag or digest:
 `defaultImage: default` is not one. Without a host it follows the implicit docker.io rule
@@ -580,13 +580,13 @@ registry. For example ingress-nginx 4.12.1 keeps `registry: registry.k8s.io` und
 
 Therefore:
 
-- With `REWRITE_IMPLICIT_REGISTRY=false` (default), references without a registry are not rewritten and are
-  reported as `unmapped` with reason `implicit-registry-disabled`.
-- With `REWRITE_IMPLICIT_REGISTRY=true`, they are treated as `docker.io` and rewritten, but only when no sibling
-  `registry`, `hub` or `defaultRegistry` key exists in the same map, and only when the `values.yaml` has no
-  registry-only key with a value ([Supported layouts](#supported-layouts)). With either, the templates compose
+- With `REWRITE_IMPLICIT_REGISTRY=true` (default), references without a registry are treated as `docker.io` and
+  rewritten, but only when no sibling `registry`, `hub` or `defaultRegistry` key exists in the same map, and only
+  when the `values.yaml` has no registry-only key with a value ([Supported layouts](#supported-layouts)). With either, the templates compose
   the registry themselves; the reference stays unchanged and is listed with reason `implicit-registry-disabled`.
   ingress-nginx is such a chart: its `global.image.registry` is rewritten instead.
+- With `REWRITE_IMPLICIT_REGISTRY=false`, references without a registry are not rewritten and are reported as
+  `unmapped` with reason `implicit-registry-disabled`.
 - The same holds across charts. Helm merges a parent's `<subchart>:` values into the subchart's, so a parent that
   overrides only `postgresql.image.repository: bitnamilegacy/postgresql` renders with the `image.registry` of the
   postgresql subchart (apache-airflow 1.22.0, artifact-hub 1.26.0, gitea 12.7.0). Such a reference stays unchanged
@@ -596,9 +596,13 @@ Therefore:
   `charts/*.tgz` archive, whose values are not read. A chart with such a map is downloaded a second time while it
   is prepared, because its `values.yaml` precedes its subcharts in the archive.
 - A `name` key without a host is never treated as `docker.io`.
-- A `registry` value without a host, such as `registry: prom`, is a Docker Hub namespace. With
-  `REWRITE_IMPLICIT_REGISTRY=true` the target is inserted in front of it; with `false` the reference is listed with
-  reason `implicit-registry-disabled`.
+- A `registry` value without a host, such as `registry: prom`, is a Docker Hub namespace. By default the target is
+  inserted in front of it; with `REWRITE_IMPLICIT_REGISTRY=false` the reference is listed with reason
+  `implicit-registry-disabled`.
+
+The default is `true` because a bulk check over 185 rendered charts of the Artifact Hub popular and graduated sets
+found no doubled registry and no wrong reference with it, and rewrote 90.2% of the images of mirrored registries,
+against 68.8% with `false`. No chart was worse with it on.
 
 ### Steps
 
@@ -623,7 +627,7 @@ With `false`:
       image: busybox
 ```
 
-With `true`:
+With `true`, the default:
 
 ```
           image: "harbor.example.com/dockerhub-proxy/library/nginx:1.16.0"
@@ -637,7 +641,7 @@ discovered and does not appear in either annotation.
 ### Verify
 
 - With `false`, `unmapped` contains `{"from": "nginx:1.16.0", "reason": "implicit-registry-disabled"}`.
-- With `true`, `rewritten` contains
+- With `true` (default), `rewritten` contains
   `{"from": "nginx:1.16.0", "to": "harbor.example.com/dockerhub-proxy/library/nginx:1.16.0"}`.
 - No rendered image contains the target host twice.
 
@@ -948,7 +952,7 @@ The proxy keeps prepared charts in memory per pod. Run one replica with the `Rec
 | Harbor projects not used | Robot permissions `project:list` and `registry:list`; `harbor_mapping_errors`; wait `IMAGE_MAPPING_TTL` + `MANIFEST_CACHE_TTL`. |
 | Bitnami install fails with "Original containers have been substituted" | The `images` annotation of the served chart (chapter 5). The chart must come from the proxy with rewriting enabled, not from upstream with `--set image.registry`. |
 | `ImagePullBackOff` on a rewritten image | Proxy cache project exists and is public, or `imagePullSecrets` is set; `proxy_cache_filter_pattern`. |
-| Image with a doubled registry | `REWRITE_IMPLICIT_REGISTRY=true` on a chart that prepends a registry from a key discovery does not know, such as one hard-coded in a template (chapter 7). Set it back to `false`. |
+| Image with a doubled registry | Implicit docker.io rewriting (`REWRITE_IMPLICIT_REGISTRY=true`, the default) on a chart that prepends a registry from a key discovery does not know, such as one hard-coded in a template (chapter 7). Set `REWRITE_IMPLICIT_REGISTRY=false`. |
 
 ## 12. Configuration reference
 
@@ -961,7 +965,7 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `IMAGE_MIRRORS` | empty | Static mapping, comma-separated `<registry host>=<target>`, for example `docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy`. Keys are bare hosts; targets are `host[:port][/path]`. Wins over Harbor for the same host. |
 | `HARBOR_URL` | empty | Enables Harbor discovery: `https://host[:port]` (or `http://`, which sends the credentials unencrypted), no path. The target host is the host of this URL. Pre-warm requests to targets on this host use the Harbor credentials. Requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`. |
 | `HARBOR_USERNAME` / `HARBOR_PASSWORD` | empty | System robot with `project:list` and `registry:list`; a Harbor administrator for auto-provisioning. |
-| `REWRITE_IMPLICIT_REGISTRY` | `false` | Also rewrite references without a registry as `docker.io`. |
+| `REWRITE_IMPLICIT_REGISTRY` | `true` | Rewrite references without a registry as `docker.io` (chapter 7). `false` lists them as `unmapped` with reason `implicit-registry-disabled` instead. |
 | `IMAGE_MAPPING_TTL` | `300` | Seconds the Harbor mapping is cached. |
 | `PREWARM_IMAGES` | `false` | Request rewritten image manifests through the target after a chart is served. |
 | `PREWARM_BLOBS` | `false` | Also request blobs. |

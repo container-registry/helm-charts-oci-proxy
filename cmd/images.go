@@ -43,7 +43,7 @@ func readImageConfig(r *envReader) imageConfig {
 		harborURL:          r.str("HARBOR_URL", ""),
 		harborUser:         r.str("HARBOR_USERNAME", ""),
 		harborPassword:     r.str("HARBOR_PASSWORD", ""),
-		implicit:           r.bool("REWRITE_IMPLICIT_REGISTRY", false),
+		implicit:           r.bool("REWRITE_IMPLICIT_REGISTRY", true),
 		mappingTTL:         r.seconds("IMAGE_MAPPING_TTL", 300, 1),
 		prewarm:            r.bool("PREWARM_IMAGES", false),
 		prewarmBlobs:       r.bool("PREWARM_BLOBS", false),
