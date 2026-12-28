@@ -45,7 +45,11 @@ jobs:
         run: task app:vet
       - name: Test
         run: task app:test
+      - name: Test 32-bit
+        run: task app:test-32bit
       - name: Build
         run: task app:build VERSION=ci-check
       - name: Version sanity check
         run: .bin/proxy version | grep -qx ci-check
+      - name: Build release binaries
+        run: task app:binaries VERSION=ci-check

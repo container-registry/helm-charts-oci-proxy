@@ -92,7 +92,7 @@ failure that repeats against an unchanged upstream counts as `proxy-bug`.
 
 ```shell
 go build -o .bin/cncf-e2e ./hack/cncf-e2e
-docker build -t chartproxy:local .
+docker build --target debug -t chartproxy:local .
 docker run -d --name chartproxy-e2e --memory=1g --memory-swap=1g \
   -p 127.0.0.1:19100:9000 -p 127.0.0.1:19101:9001 -e DIAG_ADDR=0.0.0.0:9001 chartproxy:local
 

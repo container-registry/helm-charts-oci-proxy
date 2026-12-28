@@ -11,6 +11,10 @@ on:
         description: App release tag to publish (e.g. v1.0.0); empty to skip
         type: string
         default: ''
+      platforms:
+        description: Image platforms; v2.1.x and older only build for linux/amd64,linux/arm64
+        type: string
+        default: linux/amd64,linux/arm64,linux/arm/v7
       chart_version:
         description: Chart version to publish (e.g. 1.3.0, tag chart-v<version> must exist); empty to skip
         type: string
@@ -32,6 +36,7 @@ jobs:
       checkout_ref: ${{ inputs.app_tag }}
       image_tag: ${{ inputs.app_tag }}
       extra_tag: latest
+      platforms: ${{ inputs.platforms }}
       registry_address: ${{ vars.REGISTRY_ADDRESS || '8gears.container-registry.com' }}
       registry_project: ${{ vars.REGISTRY_PROJECT || 'library' }}
 

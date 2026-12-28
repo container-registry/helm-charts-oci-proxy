@@ -16,6 +16,11 @@ tasks:
     cmds:
       - go test ./...
 
+  test-32bit:
+    desc: Run all tests as a 32-bit binary (linux/amd64 hosts only)
+    cmds:
+      - CGO_ENABLED=0 GOARCH=386 go test ./...
+
   vet:
     desc: Run go vet
     cmds:
@@ -62,12 +67,14 @@ tasks:
     cmds:
       - rm -rf dist && mkdir -p dist
       - for:
-          matrix:
-            OS: [linux, darwin]
-            ARCH: [amd64, arm64]
+          - {OS: linux, ARCH: amd64}
+          - {OS: linux, ARCH: arm64}
+          - {OS: linux, ARCH: armv7, GOARCH: arm, GOARM: 7}
+          - {OS: darwin, ARCH: amd64}
+          - {OS: darwin, ARCH: arm64}
         cmd: >-
           rm -rf .bin/{{.ITEM.OS}}-{{.ITEM.ARCH}} &&
-          CGO_ENABLED=0 GOOS={{.ITEM.OS}} GOARCH={{.ITEM.ARCH}} go build -trimpath -ldflags "-s -w -X {{.MODULE}}/internal/version.Version={{.VERSION}}" -o .bin/{{.ITEM.OS}}-{{.ITEM.ARCH}}/helm-charts-oci-proxy . &&
+          CGO_ENABLED=0 GOOS={{.ITEM.OS}} GOARCH={{.ITEM.GOARCH | default .ITEM.ARCH}} GOARM={{.ITEM.GOARM}} go build -trimpath -ldflags "-s -w -X {{.MODULE}}/internal/version.Version={{.VERSION}}" -o .bin/{{.ITEM.OS}}-{{.ITEM.ARCH}}/helm-charts-oci-proxy . &&
           tar -czf dist/helm-charts-oci-proxy_{{.ITEM.OS}}-{{.ITEM.ARCH}}.tar.gz -C .bin/{{.ITEM.OS}}-{{.ITEM.ARCH}} helm-charts-oci-proxy
       - |
         cd dist

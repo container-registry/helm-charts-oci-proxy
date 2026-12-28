@@ -22,7 +22,7 @@ proxy never holds the state it holds in production.
 go build -o .bin/upstream-mirror ./hack/upstream-mirror
 go build -o .bin/replay ./hack/replay
 CGO_ENABLED=0 GOOS=linux go build -o .bin/upstream-mirror-linux ./hack/upstream-mirror
-docker build -t chartproxy:local .
+docker build --target debug -t chartproxy:local .
 
 .bin/upstream-mirror fetch -log ingress.jsonl -from 2026-11-01T07:59:16Z -to 2026-11-01T08:08:14Z -dir mirror
 
