@@ -1,0 +1,4 @@
+harbor:
+  image: harbor.example.com/team/app:1
+mirror:
+  image: mirror.example.com/dockerhub/app:1

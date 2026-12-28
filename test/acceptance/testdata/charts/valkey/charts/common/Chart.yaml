@@ -1,0 +1,6 @@
+apiVersion: v2
+appVersion: 2.29.0
+description: A Library Helm Chart for grouping common logic between Bitnami charts.
+name: common
+type: library
+version: 2.29.0

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: assumed-tag
+version: 0.1.0
+appVersion: 0.9.0
+description: Renders "v" + appVersion for an empty tag, as metrics-server does.
