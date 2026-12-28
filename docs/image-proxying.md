@@ -19,8 +19,8 @@ Two parts work together:
 - **The chart proxy** reads these projects from Harbor and rewrites the charts. A registry without a project stays as
   it is.
 
-Only the registry changes. Repository path, tag, digest and the image content stay the same. An official Docker Hub
-image such as `nginx` gets its full path, `library/nginx`.
+Repository path, tag, digest and the image content stay the same, with one exception: an official Docker Hub image such
+as `nginx` gets its full path, `library/nginx`.
 
 Rewriting applies to everything a proxy serves, so run your own instance next to your Harbor. The public
 `chartproxy.container-registry.com` does not rewrite images.
@@ -42,7 +42,8 @@ For each upstream registry, create an endpoint under *Administration > Registrie
 | quay.io | Docker Registry | `https://quay.io` | `quay-proxy` |
 | registry.k8s.io | Docker Registry | `https://registry.k8s.io` | `k8s-proxy` |
 
-The example below needs only `ghcr-proxy`. Project names are free to choose. Make the projects public, or give every
+The example below needs only `ghcr-proxy`. You can choose other project names; the image addresses below then contain
+yours. Make the projects public, or give every
 namespace that installs charts an image pull secret for them.
 
 ### 2. Create a robot account
@@ -115,7 +116,7 @@ helm install podinfo oci://chartproxy.example.com/stefanprodan.github.io/podinfo
 kubectl -n podinfo get pods -o jsonpath='{.items[*].status.containerStatuses[*].imageID}'
 ```
 
-The image ID starts with `harbor.example.com/ghcr-proxy/`, and a few minutes later the project `ghcr-proxy` lists the
+The image ID contains `harbor.example.com/ghcr-proxy/`, and a few minutes later the project `ghcr-proxy` lists the
 repository `stefanprodan/podinfo`. Other charts work the same way.
 
 ## When an image still points upstream
@@ -147,8 +148,8 @@ Harbor reaches the upstream.
 
 - A rewritten chart has another digest than the original, so `helm verify` against the publisher's signature fails.
 - With two proxy cache projects for the same upstream, the proxy uses the older one. Set
-  `IMAGE_MIRRORS: ghcr.io=harbor.example.com/ghcr-proxy` to choose.
-- Images are cached on the first pull. To cache them when the chart is pulled, set `PREWARM_IMAGES: true` and give the
+  `IMAGE_MIRRORS: ghcr.io=harbor.example.com/ghcr-proxy` under `app.env_vars` to choose.
+- Images are cached on the first pull. To cache them when the chart is pulled, set `PREWARM_IMAGES: true` there too and give the
   robot *Pull* on *Repository* for all projects ([details](image-proxying-reference.md#8-pre-warming-the-cache)).
 
 ## Next
