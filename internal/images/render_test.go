@@ -99,3 +99,33 @@ func TestMergeKeysFollowHelmOrder(t *testing.T) {
 		})
 	}
 }
+
+// A reference found by its key in a map with a registry key may be composed
+// with that registry by the templates; an implied docker.io would double it.
+func TestReferenceByKeyNextToRegistryKeepsNoRegistry(t *testing.T) {
+	for _, implicit := range []bool{false, true} {
+		runRenderCases(t, testMapping, []renderCase{
+			{
+				name: "images child", implicit: implicit,
+				tmpl:     "{{ .Values.images.registry }}/{{ .Values.images.operator }}",
+				in:       "images:\n  registry: quay.io\n  operator: org/operator:v1.2\n",
+				want:     "quay.io/org/operator:v1.2",
+				unmapped: []Unmapped{{From: "org/operator:v1.2", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+			},
+			{
+				name: "Image suffix key", implicit: implicit,
+				tmpl:     "{{ .Values.proxy.registry }}/{{ .Values.proxy.proxyImage }}",
+				in:       "proxy:\n  registry: quay.io\n  proxyImage: org/proxy:v1.2\n",
+				want:     "quay.io/org/proxy:v1.2",
+				unmapped: []Unmapped{{From: "org/proxy:v1.2", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+			},
+			{
+				name: "with a host it is rewritten", implicit: implicit,
+				tmpl:      "{{ .Values.images.operator }}",
+				in:        "images:\n  registry: \"\"\n  operator: ghcr.io/org/operator:v1.2\n",
+				want:      "harbor.example.com/ghcr-proxy/org/operator:v1.2",
+				rewritten: []Rewritten{{From: "ghcr.io/org/operator:v1.2", To: "harbor.example.com/ghcr-proxy/org/operator:v1.2"}},
+			},
+		})
+	}
+}

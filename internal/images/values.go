@@ -377,6 +377,13 @@ func imageLike(key string) bool {
 // reference found by its key; nil outside values. It returns false when the
 // mapping names no image.
 func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Node) bool {
+	return s.imageNear(fields, key, node, false)
+}
+
+// imageNear is image for a reference found by its key in a map; nearRegistry
+// is set when that map has a registry key, which its templates may compose
+// the reference with.
+func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml.Node, nearRegistry bool) bool {
 	if node != nil {
 		start := len(s.findings)
 		defer func() {
@@ -399,6 +406,7 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Nod
 		return false
 	}
 	regNode, hasRegistry := registryOf(fields)
+	hasRegistry = hasRegistry || nearRegistry
 	tagNode := fields["tag"]
 	if _, ok := helmTag(tagNode); !ok {
 		tagNode = nil
@@ -677,22 +685,27 @@ func (s *scanner) registryOnly(n *yaml.Node) bool {
 // their key: a camelCase key ending in Image (linkerd controllerImage), and
 // any key of an image or images mapping that is no image itself (cubefs
 // image.server, keda images.operator with a shared images.tag).
+//
+// A reference without a host in a map with a registry key is not given
+// docker.io: images: {registry: quay.io, operator: org/operator:v1} may
+// render as {{ .registry }}/{{ .operator }}.
 func (s *scanner) references(n *yaml.Node, fields map[string]*yaml.Node, key string, isImage bool) {
 	children := !isImage && (key == "image" || key == "images")
+	_, nearRegistry := registryOf(fields)
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k := n.Content[i].Value
 		switch {
 		case k != "image" && imageLike(k):
-			s.reference(n.Content[i+1], nil)
+			s.reference(n.Content[i+1], nil, nearRegistry)
 		case children && !imageKeys[k] && k != "name" && k != "hub" && k != "defaultRegistry":
-			s.reference(n.Content[i+1], fields["tag"])
+			s.reference(n.Content[i+1], fields["tag"], nearRegistry)
 		}
 	}
 }
 
 // reference reports a string found by its key when it is a reference: one
 // with a registry host, or one with a tag or digest. A bare word is not.
-func (s *scanner) reference(n, tag *yaml.Node) {
+func (s *scanner) reference(n, tag *yaml.Node, nearRegistry bool) {
 	v := strScalar(resolve(n))
 	if v == nil || v.Value == "" {
 		return
@@ -702,7 +715,7 @@ func (s *scanner) reference(n, tag *yaml.Node) {
 			return
 		}
 	}
-	s.image(map[string]*yaml.Node{"image": v, "tag": tag}, "", v)
+	s.imageNear(map[string]*yaml.Node{"image": v, "tag": tag}, "", v, nearRegistry)
 }
 
 // registryOf returns the node a mapping takes its registry from and whether
