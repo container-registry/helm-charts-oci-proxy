@@ -191,3 +191,28 @@ func TestRefusalIgnoresTrailingDot(t *testing.T) {
 		}
 	}
 }
+
+// Harbor's net/http dials the IDNA ASCII form of a host, so fullwidth digits,
+// an ideographic full stop or fullwidth letters reach the address they spell.
+// Two-label names such as kubernetes.default resolve through the pod's DNS
+// search list.
+func TestRefusalUnicodeAndClusterNames(t *testing.T) {
+	open := ProvisionConfig{Allow: []string{"*"}}
+	for _, h := range []string{"１０.０.０.１:2375", "127.0.0。1", "registry.default.ｓｖｃ", "ｑｕａｙ.io",
+		"kubernetes.default", "harbor-core.harbor", "harbor-core.harbor:80", "kubernetes.default.svc.cluster", "my-svc.corp"} {
+		if open.refusal(h) == "" {
+			t.Errorf("%s not refused", h)
+		}
+	}
+	private := ProvisionConfig{Allow: []string{"*"}, AllowPrivate: true}
+	for _, h := range []string{"１０.０.０.１:2375", "127.0.0。1", "registry.default.ｓｖｃ"} {
+		if private.refusal(h) == "" {
+			t.Errorf("%s not refused with ALLOW_PRIVATE_NETWORKS=true", h)
+		}
+	}
+	for _, h := range []string{"quay.io", "eu.gcr.io", "registry.k8s.io", "public.ecr.aws", "ghcr.io:443", "registry.example.com:5000", "cr.example.ck", "xn--bcher-kva.ch"} {
+		if r := open.refusal(h); r != "" {
+			t.Errorf("%s refused: %s", h, r)
+		}
+	}
+}

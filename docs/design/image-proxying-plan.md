@@ -193,7 +193,7 @@ reason). Clients ignore unknown annotations; tests and the bulk check read them.
 | `PREWARM_REFERENCE` | `digest` | `tag`, `digest` or `both` for a reference with tag and digest (Decision 10) |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | milestone 7, Harbor admin required |
 | `AUTO_PROVISION_HOSTS` | `` | upstream host patterns auto-provisioning may use (`path.Match`, such as `quay.io,*.gcr.io`); required with auto-provisioning (Decision 7) |
-| `ALLOW_PRIVATE_NETWORKS` | `false` | existing SSRF switch; also permits IP addresses, single-label and cluster-internal hosts for auto-provisioning |
+| `ALLOW_PRIVATE_NETWORKS` | `false` | existing SSRF switch; also permits IP addresses, single-label and cluster-internal hosts (no ICANN TLD) for auto-provisioning |
 
 Read with the existing `envReader` (cmd/serve.go:203-252): empty means unset, every invalid value
 is reported at start. Validation: `REWRITE_IMAGES=true` requires at least one mapping source;
@@ -564,9 +564,11 @@ Architecture review rework (2026-11-30):
   references to pre-warming, so a failed pre-warm is retried, and its unmapped hosts to provisioning. Neither
   storms: a version is prepared at most once per `MANIFEST_CACHE_TTL`, the Prewarmer skips references pending or
   warmed in the last 10 minutes, and provisioning spaces its own retries.
-- **Private hosts.** Besides Decision 7's IP addresses and single-label hosts, auto-provisioning refuses IPv4
-  shorthands (`127.1`, a numeric last label) and the suffixes `.local`, `.internal`, `.svc`, `.lan`,
-  `.localdomain`, `.localhost`, `.home.arpa` without `ALLOW_PRIVATE_NETWORKS=true`. Hosts and allowlist patterns
+- **Private hosts.** Besides Decision 7's IP addresses and single-label hosts, auto-provisioning refuses names
+  whose last label is not an ICANN TLD (`golang.org/x/net/publicsuffix`; `kubernetes.default` resolves through
+  the pod's search list, `127.1` is an IPv4 shorthand) and the suffixes `.local`, `.internal`, `.svc`, `.lan`,
+  `.localdomain`, `.localhost`, `.home.arpa` without `ALLOW_PRIVATE_NETWORKS=true`. A host that is not ASCII LDH
+  is refused even with it: Harbor's `net/http` dials the IDNA ASCII form, so `１０.０.０.１` is `10.0.0.1`. Hosts and allowlist patterns
   are lowercased and lose trailing dots before every check, so `localhost.` is refused too. Names are not resolved:
   Harbor resolves them later, so a check here could not hold, and the allowlist stays the control.
 - **Names.** `rewriteChartYAML` is `rewriteDependencies`; `images.Snapshot` is `images.Mapping` (a host to

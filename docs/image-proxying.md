@@ -741,9 +741,12 @@ that has none yet.
 the proxy does not start. `AUTO_PROVISION_HOSTS` lists the upstream hosts Harbor may be pointed at, as
 comma-separated patterns such as `quay.io,*.gcr.io` (`*` matches any characters, including dots; `*` alone allows
 every host). IP addresses and single-label hosts (`10.0.0.1:2375`, `169.254.169.254`, `localhost:5000`, `registry`),
-IPv4 shorthands such as `127.1`, and names under `.local`, `.internal`, `.svc`, `.lan`, `.localdomain`,
-`.localhost` and `.home.arpa` are refused unless `ALLOW_PRIVATE_NETWORKS=true`, because any chart can name them and
-Harbor would then connect to internal services. A trailing dot does not get around these checks: `localhost.` and
+names whose last label is not an ICANN top-level domain (`kubernetes.default`, `harbor-core.harbor`, the IPv4
+shorthand `127.1`), and names under `.local`, `.internal`, `.svc`, `.lan`, `.localdomain`, `.localhost` and
+`.home.arpa` are refused unless `ALLOW_PRIVATE_NETWORKS=true`, because any chart can name them and
+Harbor would then connect to internal services. A host that is not plain ASCII letters, digits, hyphens and dots is
+always refused: Harbor connects to its IDNA ASCII form, so `１０.０.０.１:2375` or `127.0.0。1` would reach
+`10.0.0.1:2375` and `127.0.0.1`. A trailing dot does not get around these checks: `localhost.` and
 `metadata.google.internal.` are refused like the names without it, and a host and its pattern match with or
 without one. The proxy does not resolve host names: Harbor does, later, so a
 public name that resolves to a private address is only kept out by `AUTO_PROVISION_HOSTS`. A refused host is
@@ -972,4 +975,4 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `PREWARM_CONCURRENCY` | `4` | Concurrent pre-warm requests, 1 to 256. |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |
-| `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses and single-label hosts additionally need `ALLOW_PRIVATE_NETWORKS=true`. |
+| `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses, single-label hosts and names outside an ICANN top-level domain additionally need `ALLOW_PRIVATE_NETWORKS=true`; non-ASCII hosts are always refused. |

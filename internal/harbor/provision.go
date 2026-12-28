@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -85,20 +86,26 @@ func normalizeHost(host string) (name, full string) {
 type ProvisionConfig struct {
 	// Allow are host patterns (ParseHostPatterns); a host must match one.
 	Allow []string
-	// AllowPrivate permits IP addresses and single-label hosts, which are
-	// refused by default because a chart could make Harbor connect to
-	// internal services.
+	// AllowPrivate permits IP addresses, single-label hosts and names
+	// outside an ICANN top-level domain, which are refused by default because
+	// a chart could make Harbor connect to internal services.
 	AllowPrivate bool
 }
 
 // refusal says why a host gets no proxy cache, or "".
 func (c ProvisionConfig) refusal(host string) string {
 	name, h := normalizeHost(host)
+	ip := net.ParseIP(name) != nil
+	// Harbor dials the IDNA ASCII form of a host, which can spell an address
+	// or a private name the checks below would not recognize.
+	if !ip && !images.ValidHost(name) {
+		return "not an ASCII host name"
+	}
 	if !c.AllowPrivate {
 		switch {
-		case net.ParseIP(name) != nil:
+		case ip:
 			return "an IP address; set ALLOW_PRIVATE_NETWORKS=true to permit it"
-		case !strings.Contains(name, "."), name == "localhost", privateSuffix(name), numericTLD(name):
+		case !strings.Contains(name, "."), name == "localhost", privateSuffix(name), !icannTLD(name):
 			return "not a public host name; set ALLOW_PRIVATE_NETWORKS=true to permit it"
 		}
 	}
@@ -135,11 +142,15 @@ func privateSuffix(name string) bool {
 	return false
 }
 
-// numericTLD catches IPv4 shorthands such as 127.1 or 0x7f.1, which
-// net.ParseIP rejects but some resolvers accept. No TLD is numeric.
-func numericTLD(name string) bool {
+// icannTLD reports whether the last label of name is an ICANN top-level
+// domain. Others, such as the default of kubernetes.default or the 1 of
+// 127.1, resolve only through a search list or as an IPv4 shorthand. The
+// probe label keeps a wildcard rule such as *.ck from hiding the TLD, and
+// keeps private-section suffixes such as github.io out of the answer.
+func icannTLD(name string) bool {
 	tld := name[strings.LastIndex(name, ".")+1:]
-	return tld != "" && strings.Trim(tld, "0123456789") == ""
+	_, icann := publicsuffix.PublicSuffix("x." + tld)
+	return icann
 }
 
 // Provisioner creates a Harbor proxy cache for every allowed upstream host
