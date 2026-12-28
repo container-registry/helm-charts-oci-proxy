@@ -193,7 +193,7 @@ reason). Clients ignore unknown annotations; tests and the bulk check read them.
 | `PREWARM_REFERENCE` | `digest` | `tag`, `digest` or `both` for a reference with tag and digest (Decision 10) |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | milestone 7, Harbor admin required |
 | `AUTO_PROVISION_HOSTS` | `` | upstream host patterns auto-provisioning may use (`path.Match`, such as `quay.io,*.gcr.io`); required with auto-provisioning (Decision 7) |
-| `ALLOW_PRIVATE_NETWORKS` | `false` | existing SSRF switch; also permits IP addresses, single-label and cluster-internal hosts for auto-provisioning |
+| `ALLOW_PRIVATE_NETWORKS` | `false` | existing SSRF switch; also permits IP addresses, single-label and cluster-internal hosts (no ICANN TLD) for auto-provisioning |
 
 Read with the existing `envReader` (cmd/serve.go:203-252): empty means unset, every invalid value
 is reported at start. Validation: `REWRITE_IMAGES=true` requires at least one mapping source;
@@ -241,7 +241,8 @@ architecture-reviewer agent before the next.
    last good snapshot, else static only, never fail the chart). Counter `harbor_mapping_errors`.
 6. **Pre-warm**: async pool, dedup, queue bound, logs and counters; never blocks serving.
 7. **Auto-provision (opt-in)**: registry type table from the ADR (`docker-hub`, `github-ghcr`,
-   `google-gcr`, else `docker-registry`), skip ECR/ACR with a logged reason, names `auto-<host>` /
+   else `docker-registry`; amended: `gcr.io` is `docker-registry` too, since Harbor's `google-gcr` endpoint is
+   unhealthy without a service account key and cannot be created), skip ECR/ACR with a logged reason, names `auto-<host>` /
    `proxy-<host>`, `max_upstream_conn: -1`, idempotent on 409.
 8. **Docs**: user guide (`docs/image-proxying.md`), README section, CHANGELOG via release-please.
 
@@ -299,14 +300,21 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
 6. Counters count image references: `images_rewritten`, `images_unmapped`,
    `image_rewrite_failures`, `prewarm_requests`, `prewarm_failures`, `prewarm_dropped`.
 7. Auto-provision names the Harbor endpoint `auto-<host>` and the project `proxy-<host>` (host
-   with `.` and `:` replaced by `-`). Projects are private. ECR (`*.dkr.ecr.*.amazonaws.com`) and
+   with `.` and `:` replaced by `-`; amended: the host is lowercased and loses trailing dots first, and a slug
+   that breaks Harbor's project name regex or the 64-byte endpoint name limit becomes the host's alphanumeric
+   words, shortened, plus 8 hex digits of its SHA-256). Projects are private. ECR (`*.dkr.ecr.*.amazonaws.com`) and
    ACR (`*.azurecr.io`) are skipped. A new project is used from the next chart prepare.
    Amended after the architecture review: hosts come from chart values anyone can publish, so a
    host gets a proxy cache only when it matches `AUTO_PROVISION_HOSTS` (operator allowlist of
    `path.Match` patterns such as `quay.io,*.gcr.io`, required with auto-provisioning), and IP
    addresses and single-label hosts are refused unless `ALLOW_PRIVATE_NETWORKS=true`. An existing
    endpoint or project (409) is success only when it belongs to the same upstream, because names
-   are slugs (`a.b`, `a-b`, `a:b` share one). At most 2 workers, 64 queued hosts, 1024 remembered.
+   are slugs (`a.b`, `a-b`, `a:b` share one). Amended: nothing is provisioned before the first successful
+   mapping read, and a host that already has a proxy cache project under any name is left alone, so a Harbor
+   that was down when the proxy started does not get `proxy-quay-io` next to the operator's `quay-proxy`. At most 2 workers, 64 queued hosts, 1024 remembered
+   (amended: oldest forgotten in constant time; refused hosts are checked first, never remembered, and logged
+   in one line per preparation naming at most ten, so a chart with many refused hosts cannot evict allowed
+   ones or flood the log).
 8. Pre-warm authenticates with the Harbor credentials for targets on the Harbor host and
    anonymously for other targets; a digest-only reference is warmed by digest. Amended: the
    choice is by target host (a static target on the Harbor host also gets the credentials), so
@@ -576,9 +584,13 @@ Architecture review rework (2026-11-30):
   references to pre-warming, so a failed pre-warm is retried, and its unmapped hosts to provisioning. Neither
   storms: a version is prepared at most once per `MANIFEST_CACHE_TTL`, the Prewarmer skips references pending or
   warmed in the last 10 minutes, and provisioning spaces its own retries.
-- **Private hosts.** Besides Decision 7's IP addresses and single-label hosts, auto-provisioning refuses IPv4
-  shorthands (`127.1`, a numeric last label) and the suffixes `.local`, `.internal`, `.svc`, `.lan`,
-  `.localdomain`, `.localhost`, `.home.arpa` without `ALLOW_PRIVATE_NETWORKS=true`. Hosts and allowlist patterns
+- **Private hosts.** Besides Decision 7's IP addresses and single-label hosts, auto-provisioning refuses names
+  whose last label is not an ICANN TLD (`golang.org/x/net/publicsuffix`; `kubernetes.default` resolves through
+  the pod's search list, `127.1` is an IPv4 shorthand) and the suffixes `.local`, `.internal`, `.svc`, `.lan`,
+  `.localdomain`, `.localhost`, `.home.arpa` without `ALLOW_PRIVATE_NETWORKS=true`. A host that is not ASCII LDH
+  is refused even with it: Harbor's `net/http` dials the IDNA ASCII form, so `１０.０.０.１` is `10.0.0.1`.
+  The Harbor host and the hosts of static targets are refused on any port, since a proxy cache of them would
+  route their references through a private project. Hosts and allowlist patterns
   are lowercased and lose trailing dots before every check, so `localhost.` is refused too. Names are not resolved:
   Harbor resolves them later, so a check here could not hold, and the allowlist stays the control.
 - **Names.** `rewriteChartYAML` is `rewriteDependencies`; `images.Snapshot` is `images.Mapping` (a host to

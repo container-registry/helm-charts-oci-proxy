@@ -31,12 +31,18 @@ type hProject struct {
 }
 
 type hRegistry struct {
-	ID       int    `json:"id"`
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	URL      string `json:"url"`
-	Insecure bool   `json:"insecure"`
-	Status   string `json:"status"`
+	ID         int             `json:"id"`
+	Name       string          `json:"name"`
+	Type       string          `json:"type"`
+	URL        string          `json:"url"`
+	Insecure   bool            `json:"insecure"`
+	Status     string          `json:"status"`
+	Credential *hRegCredential `json:"credential,omitempty"`
+}
+
+type hRegCredential struct {
+	AccessKey    string `json:"access_key"`
+	AccessSecret string `json:"access_secret"`
 }
 
 type hUser struct {
@@ -331,6 +337,9 @@ func (h *fakeHarbor) registryByID(id int) *hRegistry {
 	return nil
 }
 
+// harborProjectName is Harbor's project name rule (src/pkg/project/manager.go).
+var harborProjectName = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+
 var harborRegistryTypes = map[string]bool{
 	"docker-hub": true, "github-ghcr": true, "google-gcr": true, "docker-registry": true, "quay": true,
 	"harbor": true, "aws-ecr": true, "azure-acr": true, "gitlab": true, "jfrog-artifactory": true,
@@ -350,9 +359,19 @@ func (h *fakeHarbor) createRegistry(w http.ResponseWriter, r *http.Request) {
 		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid registry: "+string(body))
 		return
 	}
+	if len(req.Name) > 64 {
+		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "the max length of name is 64")
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.creates = append(h.creates, "POST /api/v2.0/registries "+string(body))
+	// Harbor health-checks an endpoint before creating it; its googlegcr
+	// adapter is unhealthy without a credential.
+	if req.Type == "google-gcr" && (req.Credential == nil || req.Credential.AccessKey == "" || req.Credential.AccessSecret == "") {
+		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "the registry is unhealthy")
+		return
+	}
 	for _, reg := range h.registries {
 		if reg.Name == req.Name {
 			harborError(w, http.StatusConflict, "CONFLICT", "registry "+req.Name+" already exists")
@@ -376,6 +395,10 @@ func (h *fakeHarbor) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.Unmarshal(body, &req); err != nil || req.ProjectName == "" {
 		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid project: "+string(body))
+		return
+	}
+	if len(req.ProjectName) > 255 || !harborProjectName.MatchString(req.ProjectName) {
+		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "project name is not in lower case or contains illegal characters")
 		return
 	}
 	h.mu.Lock()

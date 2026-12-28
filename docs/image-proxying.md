@@ -743,29 +743,44 @@ that has none yet.
 the proxy does not start. `AUTO_PROVISION_HOSTS` lists the upstream hosts Harbor may be pointed at, as
 comma-separated patterns such as `quay.io,*.gcr.io` (`*` matches any characters, including dots; `*` alone allows
 every host). IP addresses and single-label hosts (`10.0.0.1:2375`, `169.254.169.254`, `localhost:5000`, `registry`),
-IPv4 shorthands such as `127.1`, and names under `.local`, `.internal`, `.svc`, `.lan`, `.localdomain`,
-`.localhost` and `.home.arpa` are refused unless `ALLOW_PRIVATE_NETWORKS=true`, because any chart can name them and
-Harbor would then connect to internal services. A trailing dot does not get around these checks: `localhost.` and
+names whose last label is not an ICANN top-level domain (`kubernetes.default`, `harbor-core.harbor`, the IPv4
+shorthand `127.1`), and names under `.local`, `.internal`, `.svc`, `.lan`, `.localdomain`, `.localhost` and
+`.home.arpa` are refused unless `ALLOW_PRIVATE_NETWORKS=true`, because any chart can name them and
+Harbor would then connect to internal services. The host of `HARBOR_URL` and the hosts of `IMAGE_MIRRORS`
+targets are refused on any port: a proxy cache of them would send every reference to them through a private
+project that the cluster pulls without credentials. A host that is not plain ASCII letters, digits, hyphens and
+dots is always refused: Harbor connects to its IDNA ASCII form, so `１０.０.０.１:2375` or `127.0.0。1` would reach
+`10.0.0.1:2375` and `127.0.0.1`. A trailing dot does not get around these checks: `localhost.` and
 `metadata.google.internal.` are refused like the names without it, and a host and its pattern match with or
 without one. The proxy does not resolve host names: Harbor does, later, so a
-public name that resolves to a private address is only kept out by `AUTO_PROVISION_HOSTS`. A refused host is
-logged with the reason and stays unmapped.
+public name that resolves to a private address is only kept out by `AUTO_PROVISION_HOSTS`. A refused host stays
+unmapped; each chart preparation logs its refused hosts with the reason in one line, naming at most ten.
 
 For an allowed upstream host without a mapping, the proxy creates:
 
 - a registry endpoint named `auto-<host>`, of type `docker-hub` for `docker.io`, `github-ghcr` for `ghcr.io`,
-  `google-gcr` for `gcr.io`, and `docker-registry` for every other host;
+  and `docker-registry` for every other host, `gcr.io` included (Harbor's `google-gcr` type needs a service
+  account key and is refused as unhealthy without one);
 - a private proxy cache project named `proxy-<host>` on that endpoint, with `max_upstream_conn` set to `-1`
   (unlimited).
 
-In both names `.` and `:` in the host are replaced by `-`: `quay.io` gives `auto-quay-io` and `proxy-quay-io`,
-`registry.example.com:5000` gives `auto-registry-example-com-5000` and `proxy-registry-example-com-5000`.
+The host is lowercased and loses trailing dots first, so `QUAY.IO.` gets the endpoint and names of `quay.io`. In
+both names `.` and `:` in the host are replaced by `-`: `quay.io` gives `auto-quay-io` and `proxy-quay-io`,
+`registry.example.com:5000` gives `auto-registry-example-com-5000` and `proxy-registry-example-com-5000`. When that
+would break Harbor's name rules (a project name is lowercase letters and digits separated by single `.`, `_` or
+`-`; an endpoint name has at most 64 characters), as for an `xn--` label, a doubled hyphen or a host longer than
+59 characters, the name is the host's letters and digits joined by `-`, shortened, and the first 8 hex digits of
+the host's SHA-256: `xn--bcher-kva.ch` gives `auto-xn-bcher-kva-ch-96765cb7` and `proxy-xn-bcher-kva-ch-96765cb7`.
 
 A conflict (the endpoint or project already exists, HTTP 409) is success when the existing endpoint has the same
 upstream URL and the existing project is on that endpoint; otherwise it is logged as a failure, since
 `a.b.example.com` and `a-b.example.com` share the name `auto-a-b-example-com`. Hosts matching
 `*.dkr.ecr.*.amazonaws.com` (Amazon ECR) or `*.azurecr.io` (Azure Container Registry) are skipped with a log
 line giving the reason; their images stay unmapped.
+
+Nothing is created until the proxy has read the mapping from Harbor once: while that read fails, every host
+Harbor already proxies looks unmapped. Before creating anything the proxy also reads Harbor's proxy cache
+projects again, and when one exists for the host, under any name, it is used instead.
 
 The new project is used from the next preparation of a chart. The chart pull that triggered the creation is
 served with that registry unmapped. Because the project is private, clusters need an `imagePullSecret` for it
@@ -974,4 +989,4 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `PREWARM_CONCURRENCY` | `4` | Concurrent pre-warm requests, 1 to 256. |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |
-| `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses and single-label hosts additionally need `ALLOW_PRIVATE_NETWORKS=true`. |
+| `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses, single-label hosts and names outside an ICANN top-level domain additionally need `ALLOW_PRIVATE_NETWORKS=true`; non-ASCII hosts are always refused. |

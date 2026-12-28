@@ -40,10 +40,10 @@ func TestProvisionerRefusesPrivateHosts(t *testing.T) {
 // another upstream is not success.
 func TestEnsureProxyCacheSlugCollision(t *testing.T) {
 	f, c := newFake(t)
-	if err := c.EnsureProxyCache(t.Context(), "a-b.example.com"); err != nil {
+	if _, err := c.EnsureProxyCache(t.Context(), "a-b.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.EnsureProxyCache(t.Context(), "a.b.example.com"); err == nil {
+	if _, err := c.EnsureProxyCache(t.Context(), "a.b.example.com"); err == nil {
 		t.Errorf("a.b.example.com accepted the endpoint of a-b.example.com: %v", f.registries)
 	}
 	// A project of the same name on another endpoint is not success either.
@@ -51,7 +51,7 @@ func TestEnsureProxyCacheSlugCollision(t *testing.T) {
 	f.registries = append(f.registries, map[string]any{"id": 99, "name": "auto-c-example-com", "url": "https://c.example.com"})
 	f.projects = append(f.projects, map[string]any{"project_id": 98, "name": "proxy-c-example-com", "registry_id": 1})
 	f.mu.Unlock()
-	if err := c.EnsureProxyCache(t.Context(), "c.example.com"); err == nil {
+	if _, err := c.EnsureProxyCache(t.Context(), "c.example.com"); err == nil {
 		t.Error("project proxy-c-example-com on another endpoint accepted")
 	}
 }
@@ -119,13 +119,13 @@ func TestProvisionerIsBounded(t *testing.T) {
 // Provision forgets the hosts that did not fit the queue, so only due itself
 // can fill the attempts map; past maxTracked it forgets the oldest host.
 func TestProvisionerAttemptsAreBounded(t *testing.T) {
-	p := &Provisioner{attempts: map[string]time.Time{}}
+	p := NewProvisioner(t.Context(), nil, nil, ProvisionConfig{}, &lineLog{})
 	for i := range maxTracked + 10 {
 		if !p.due(fmt.Sprintf("r%d.example.com", i)) {
 			t.Fatalf("host %d not due", i)
 		}
 	}
-	if n := len(p.attempts); n != maxTracked {
+	if n := p.tracked(); n != maxTracked {
 		t.Errorf("%d hosts tracked, want %d", n, maxTracked)
 	}
 	if p.due("r1030.example.com") {
@@ -188,6 +188,92 @@ func TestRefusalIgnoresTrailingDot(t *testing.T) {
 	for _, h := range []string{"quay.io", "eu.gcr.io:5000"} {
 		if r := (ProvisionConfig{Allow: dotted}).refusal(h); r != "" {
 			t.Errorf("pattern with a trailing dot does not match %s: %s", h, r)
+		}
+	}
+}
+
+// Harbor's net/http dials the IDNA ASCII form of a host, so fullwidth digits,
+// an ideographic full stop or fullwidth letters reach the address they spell.
+// Two-label names such as kubernetes.default resolve through the pod's DNS
+// search list.
+func TestRefusalUnicodeAndClusterNames(t *testing.T) {
+	open := ProvisionConfig{Allow: []string{"*"}}
+	for _, h := range []string{"１０.０.０.１:2375", "127.0.0。1", "registry.default.ｓｖｃ", "ｑｕａｙ.io",
+		"kubernetes.default", "harbor-core.harbor", "harbor-core.harbor:80", "kubernetes.default.svc.cluster", "my-svc.corp"} {
+		if open.refusal(h) == "" {
+			t.Errorf("%s not refused", h)
+		}
+	}
+	private := ProvisionConfig{Allow: []string{"*"}, AllowPrivate: true}
+	for _, h := range []string{"１０.０.０.１:2375", "127.0.0。1", "registry.default.ｓｖｃ"} {
+		if private.refusal(h) == "" {
+			t.Errorf("%s not refused with ALLOW_PRIVATE_NETWORKS=true", h)
+		}
+	}
+	for _, h := range []string{"quay.io", "eu.gcr.io", "registry.k8s.io", "public.ecr.aws", "ghcr.io:443", "registry.example.com:5000", "cr.example.ck", "xn--bcher-kva.ch"} {
+		if r := open.refusal(h); r != "" {
+			t.Errorf("%s refused: %s", h, r)
+		}
+	}
+}
+
+// A refused host must not take a slot of the attempts table: with the table
+// full every reference cost an eviction scan and pushed out allowed hosts,
+// which were then retried early. Refusals are logged once per call.
+func TestProvisionerRefusalsDoNotFillAttempts(t *testing.T) {
+	f, c := newFake(t)
+	lg := &lineLog{}
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"quay.io"}}, lg)
+	p.Provision(unmappedHosts("quay.io"))
+	waitPosts(t, f, 2)
+	var refused []string
+	for i := range 2 * maxTracked {
+		refused = append(refused, fmt.Sprintf("r%d.example.com", i), fmt.Sprintf("r%d.example.com", i))
+	}
+	p.Provision(unmappedHosts(refused...))
+	if n := p.tracked(); n != 1 {
+		t.Errorf("%d hosts tracked, want 1", n)
+	}
+	if n := len(strings.Split(lg.String(), "\n")); n > 2 {
+		t.Errorf("%d log lines for one call:\n%.500s", n, lg.String())
+	}
+	if !strings.Contains(lg.String(), "r0.example.com") || !strings.Contains(lg.String(), "not matched by AUTO_PROVISION_HOSTS") {
+		t.Errorf("refusal not logged:\n%.500s", lg.String())
+	}
+	p.Provision(unmappedHosts("quay.io"))
+	time.Sleep(100 * time.Millisecond)
+	if got := posts(f); len(got) != 2 {
+		t.Errorf("quay.io retried within retryAfter: %v", got)
+	}
+}
+
+func BenchmarkProvisionerDueFull(b *testing.B) {
+	p := NewProvisioner(b.Context(), nil, nil, ProvisionConfig{}, &lineLog{})
+	for i := range maxTracked {
+		p.due(fmt.Sprintf("r%d.example.com", i))
+	}
+	b.ResetTimer()
+	for i := range b.N {
+		p.due(fmt.Sprintf("n%d.example.com", i))
+	}
+}
+
+// A proxy cache of the Harbor itself, or of a static mirror target, would
+// route every reference to it through a private project the cluster pulls
+// anonymously.
+func TestProvisionerRefusesHarborAndTargetHosts(t *testing.T) {
+	f, c := newFake(t)
+	lg := &lineLog{}
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"*"}, AllowPrivate: true, Targets: []string{"Mirror.Example.com:5000"}}, lg)
+	harborName, _, _ := strings.Cut(c.Host(), ":")
+	p.Provision(unmappedHosts(c.Host(), harborName, "mirror.example.com", "MIRROR.example.com.:443"))
+	time.Sleep(200 * time.Millisecond)
+	if got := posts(f); len(got) != 0 {
+		t.Errorf("created %v", got)
+	}
+	for _, want := range []string{c.Host() + ": the Harbor", "mirror.example.com: a mirror target"} {
+		if !strings.Contains(lg.String(), want) {
+			t.Errorf("log does not contain %q:\n%s", want, lg.String())
 		}
 	}
 }

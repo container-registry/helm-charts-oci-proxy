@@ -1,6 +1,7 @@
 package harbor
 
 import (
+	dlist "container/list"
 	"context"
 	"fmt"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -85,20 +87,29 @@ func normalizeHost(host string) (name, full string) {
 type ProvisionConfig struct {
 	// Allow are host patterns (ParseHostPatterns); a host must match one.
 	Allow []string
-	// AllowPrivate permits IP addresses and single-label hosts, which are
-	// refused by default because a chart could make Harbor connect to
-	// internal services.
+	// AllowPrivate permits IP addresses, single-label hosts and names
+	// outside an ICANN top-level domain, which are refused by default because
+	// a chart could make Harbor connect to internal services.
 	AllowPrivate bool
+	// Targets are the hosts static mappings point at, such as the host of an
+	// IMAGE_MIRRORS target. They and the Harbor host get no proxy cache.
+	Targets []string
 }
 
 // refusal says why a host gets no proxy cache, or "".
 func (c ProvisionConfig) refusal(host string) string {
 	name, h := normalizeHost(host)
+	ip := net.ParseIP(name) != nil
+	// Harbor dials the IDNA ASCII form of a host, which can spell an address
+	// or a private name the checks below would not recognize.
+	if !ip && !images.ValidHost(name) {
+		return "not an ASCII host name"
+	}
 	if !c.AllowPrivate {
 		switch {
-		case net.ParseIP(name) != nil:
+		case ip:
 			return "an IP address; set ALLOW_PRIVATE_NETWORKS=true to permit it"
-		case !strings.Contains(name, "."), name == "localhost", privateSuffix(name), numericTLD(name):
+		case !strings.Contains(name, "."), name == "localhost", privateSuffix(name), !icannTLD(name):
 			return "not a public host name; set ALLOW_PRIVATE_NETWORKS=true to permit it"
 		}
 	}
@@ -135,11 +146,15 @@ func privateSuffix(name string) bool {
 	return false
 }
 
-// numericTLD catches IPv4 shorthands such as 127.1 or 0x7f.1, which
-// net.ParseIP rejects but some resolvers accept. No TLD is numeric.
-func numericTLD(name string) bool {
+// icannTLD reports whether the last label of name is an ICANN top-level
+// domain. Others, such as the default of kubernetes.default or the 1 of
+// 127.1, resolve only through a search list or as an IPv4 shorthand. The
+// probe label keeps a wildcard rule such as *.ck from hiding the TLD, and
+// keeps private-section suffixes such as github.io out of the answer.
+func icannTLD(name string) bool {
 	tld := name[strings.LastIndex(name, ".")+1:]
-	return tld != "" && strings.Trim(tld, "0123456789") == ""
+	_, icann := publicsuffix.PublicSuffix("x." + tld)
+	return icann
 }
 
 // Provisioner creates a Harbor proxy cache for every allowed upstream host
@@ -150,38 +165,95 @@ type Provisioner struct {
 	cfg   ProvisionConfig
 	log   Logger
 	queue chan string
+	// own maps the host names of Harbor and of static targets to the
+	// reason they get no proxy cache.
+	own map[string]string
 
-	mu       sync.Mutex
-	attempts map[string]time.Time
+	mu sync.Mutex
+	// attempts holds the last attempt per host, oldest first in order, so
+	// the oldest is forgotten in constant time.
+	attempts map[string]*dlist.Element
+	order    dlist.List
+}
+
+type attempt struct {
+	host string
+	at   time.Time
 }
 
 // NewProvisioner starts the workers, which stop with ctx. src, when set, is
 // read again after a project was created.
 func NewProvisioner(ctx context.Context, c *Client, src *Source, cfg ProvisionConfig, log Logger) *Provisioner {
-	p := &Provisioner{c: c, src: src, cfg: cfg, log: log, queue: make(chan string, provisionQueue), attempts: map[string]time.Time{}}
+	p := &Provisioner{c: c, src: src, cfg: cfg, log: log, queue: make(chan string, provisionQueue), attempts: map[string]*dlist.Element{},
+		own: map[string]string{}}
+	// Any port: another port of these hosts is still not an upstream.
+	for _, t := range cfg.Targets {
+		name, _ := normalizeHost(t)
+		p.own[name] = "a mirror target; a proxy cache of it would route its images through a private project"
+	}
+	if c != nil {
+		name, _ := normalizeHost(c.Host())
+		p.own[name] = "the Harbor this proxy maps to; a proxy cache of it would route its images through a private project"
+	}
 	for range provisionWorkers {
 		go p.work(ctx)
 	}
 	return p
 }
 
+// maxLoggedRefusals bounds the hosts one refusal log line names.
+const maxLoggedRefusals = 10
+
 // Provision queues the hosts of references that were unmapped because no
-// mapping exists. It never blocks.
+// mapping exists. It never blocks. Refused hosts are logged in one line per
+// call and are not tracked, so they cannot push allowed hosts out.
 func (p *Provisioner) Provision(unmapped []images.Unmapped) {
+	// Until Harbor was read once, its proxy caches look unmapped and would
+	// be created again under the auto names.
+	if p.src != nil && !p.src.Ready() {
+		return
+	}
+	seen := map[string]bool{}
+	var refused []string
 	for _, u := range unmapped {
-		if u.Reason != images.ReasonNoMapping || u.Host == "" || !p.due(u.Host) {
+		if u.Reason != images.ReasonNoMapping || u.Host == "" {
 			continue
 		}
-		if reason := p.cfg.refusal(u.Host); reason != "" {
-			p.log.Printf("not creating a Harbor proxy cache for %s: %s", u.Host, reason)
+		// QUAY.IO. resolves like quay.io and gets its names and URL.
+		_, host := normalizeHost(u.Host)
+		if seen[host] {
+			continue
+		}
+		seen[host] = true
+		if reason := p.refusal(host); reason != "" {
+			refused = append(refused, host+": "+reason)
+			continue
+		}
+		if !p.due(host) {
 			continue
 		}
 		select {
-		case p.queue <- u.Host:
+		case p.queue <- host:
 		default:
-			p.forget(u.Host)
+			p.forget(host)
 		}
 	}
+	if len(refused) == 0 {
+		return
+	}
+	more := ""
+	if n := len(refused) - maxLoggedRefusals; n > 0 {
+		refused, more = refused[:maxLoggedRefusals], fmt.Sprintf("; and %d more", n)
+	}
+	p.log.Printf("not creating a Harbor proxy cache for %s%s", strings.Join(refused, "; "), more)
+}
+
+func (p *Provisioner) refusal(host string) string {
+	name, _ := normalizeHost(host)
+	if r, ok := p.own[name]; ok {
+		return r
+	}
+	return p.cfg.refusal(host)
 }
 
 // due records an attempt for host unless one was made within retryAfter.
@@ -189,26 +261,37 @@ func (p *Provisioner) due(host string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
-	if last, ok := p.attempts[host]; ok && now.Sub(last) < retryAfter {
-		return false
+	if e, ok := p.attempts[host]; ok {
+		a := e.Value.(*attempt)
+		if now.Sub(a.at) < retryAfter {
+			return false
+		}
+		a.at = now
+		p.order.MoveToBack(e)
+		return true
 	}
 	if len(p.attempts) >= maxTracked {
-		oldest, at := "", now
-		for h, t := range p.attempts {
-			if t.Before(at) {
-				oldest, at = h, t
-			}
-		}
-		delete(p.attempts, oldest)
+		oldest := p.order.Front()
+		delete(p.attempts, oldest.Value.(*attempt).host)
+		p.order.Remove(oldest)
 	}
-	p.attempts[host] = now
+	p.attempts[host] = p.order.PushBack(&attempt{host: host, at: now})
 	return true
+}
+
+func (p *Provisioner) tracked() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.attempts)
 }
 
 func (p *Provisioner) forget(host string) {
 	p.mu.Lock()
-	delete(p.attempts, host)
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	if e, ok := p.attempts[host]; ok {
+		delete(p.attempts, host)
+		p.order.Remove(e)
+	}
 }
 
 func (p *Provisioner) work(ctx context.Context) {
@@ -218,13 +301,13 @@ func (p *Provisioner) work(ctx context.Context) {
 			return
 		case host := <-p.queue:
 			cctx, cancel := context.WithTimeout(ctx, provisionTimeout)
-			err := p.c.EnsureProxyCache(cctx, host)
+			project, err := p.c.EnsureProxyCache(cctx, host)
 			cancel()
 			if err != nil {
 				p.log.Printf("warning: creating the Harbor proxy cache proxy-%s for %s failed: %v", Slug(host), host, err)
 				continue
 			}
-			p.log.Printf("Harbor proxy cache proxy-%s for %s is in place", Slug(host), host)
+			p.log.Printf("Harbor proxy cache %s for %s is in place", project, host)
 			if p.src != nil {
 				p.src.Invalidate()
 			}

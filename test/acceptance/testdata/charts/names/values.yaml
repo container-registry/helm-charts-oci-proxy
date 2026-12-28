@@ -1,0 +1,4 @@
+dotted:
+  image: QUAY.IO./jetstack/app:1
+idn:
+  image: xn--bcher-kva.ch/app:1

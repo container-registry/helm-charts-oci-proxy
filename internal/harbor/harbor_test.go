@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +63,16 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		name := fmt.Sprint(body["name"])
 		if r.URL.Path == "/api/v2.0/projects" {
 			name = fmt.Sprint(body["project_name"])
+		}
+		if msg := harborNameError(r.URL.Path, name); msg != "" {
+			http.Error(w, msg, http.StatusBadRequest)
+			return
+		}
+		// Harbor's googlegcr adapter reports Unhealthy without a credential,
+		// and creating an unhealthy endpoint fails.
+		if r.URL.Path == "/api/v2.0/registries" && body["type"] == "google-gcr" && body["credential"] == nil {
+			http.Error(w, "the registry is unhealthy", http.StatusBadRequest)
+			return
 		}
 		for _, it := range *items {
 			if it["name"] == name {
@@ -243,7 +254,7 @@ func TestSourceConcurrentReadsShareOneFetch(t *testing.T) {
 func TestEnsureProxyCacheIdempotent(t *testing.T) {
 	f, c := newFake(t)
 	for range 2 {
-		if err := c.EnsureProxyCache(t.Context(), "registry.example.com:5000"); err != nil {
+		if _, err := c.EnsureProxyCache(t.Context(), "registry.example.com:5000"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -259,7 +270,7 @@ func TestEnsureProxyCacheIdempotent(t *testing.T) {
 		md["public"] != "false" || md["max_upstream_conn"] != "-1" {
 		t.Errorf("project %v", p)
 	}
-	for host, typ := range map[string]string{"docker.io": "docker-hub", "ghcr.io": "github-ghcr", "gcr.io": "google-gcr", "quay.io": "docker-registry"} {
+	for host, typ := range map[string]string{"docker.io": "docker-hub", "ghcr.io": "github-ghcr", "gcr.io": "docker-registry", "quay.io": "docker-registry"} {
 		if got, _ := endpoint(host); got != typ {
 			t.Errorf("%s: type %s, want %s", host, got, typ)
 		}
@@ -286,7 +297,9 @@ func (l *lineLog) Printf(f string, v ...any) {
 func TestProvisionerSkipsCloudRegistriesAndDedups(t *testing.T) {
 	f, c := newFake(t)
 	lg := &lineLog{}
-	p := NewProvisioner(t.Context(), c, NewSource(c, time.Minute, lg), ProvisionConfig{Allow: []string{"*"}}, lg)
+	src := NewSource(c, time.Minute, lg)
+	src.Mapping(t.Context())
+	p := NewProvisioner(t.Context(), c, src, ProvisionConfig{Allow: []string{"*"}}, lg)
 	p.Provision([]images.Unmapped{
 		{From: "123456789012.dkr.ecr.eu-central-1.amazonaws.com/app:1", Reason: images.ReasonNoMapping, Host: "123456789012.dkr.ecr.eu-central-1.amazonaws.com"},
 		{From: "example.azurecr.io/app:1", Reason: images.ReasonNoMapping, Host: "example.azurecr.io"},
@@ -325,5 +338,110 @@ func TestParseURL(t *testing.T) {
 		if _, err := ParseURL(secret); err == nil || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("error for %s leaks the secret: %v", secret, err)
 		}
+	}
+}
+
+// Harbor's google-gcr type needs a service account key; anonymous gcr.io is
+// an ordinary registry, like eu.gcr.io.
+func TestEnsureProxyCacheGCR(t *testing.T) {
+	f, c := newFake(t)
+	if _, err := c.EnsureProxyCache(t.Context(), "gcr.io"); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.registries[0]; r["type"] != "docker-registry" || r["url"] != "https://gcr.io" {
+		t.Errorf("registry %v", r)
+	}
+}
+
+// When the first mapping read fails, as when Harbor restarts with the proxy,
+// every Harbor-proxied host looks unmapped. Provisioning then created
+// duplicates such as proxy-quay-io next to the operator's quay-proxy, which
+// the lowest-id rule never uses.
+func TestProvisionerWaitsForAMappingRead(t *testing.T) {
+	f, c := newFake(t)
+	f.addProxy("quay-proxy", 2, 1, "https://quay.io")
+	lg := &lineLog{}
+	src := NewSource(c, time.Hour, lg)
+	f.down.Store(true)
+	if src.Mapping(t.Context()).Len() != 0 {
+		t.Fatal("mapping without a read")
+	}
+	f.down.Store(false)
+	p := NewProvisioner(t.Context(), c, src, ProvisionConfig{Allow: []string{"*"}}, lg)
+	p.Provision(unmappedHosts("quay.io"))
+	time.Sleep(200 * time.Millisecond)
+	if got := posts(f); len(got) != 0 {
+		t.Errorf("provisioned before the mapping was read: %v", got)
+	}
+}
+
+// A proxy cache that exists under another name is used, not duplicated.
+func TestEnsureProxyCacheUsesAnExistingProject(t *testing.T) {
+	f, c := newFake(t)
+	f.addProxy("quay-proxy", 2, 1, "https://quay.io")
+	project, err := c.EnsureProxyCache(t.Context(), "QUAY.io")
+	if err != nil || project != "quay-proxy" {
+		t.Errorf("project %q, err %v", project, err)
+	}
+	if got := posts(f); len(got) != 0 {
+		t.Errorf("created %v", got)
+	}
+}
+
+// harborProjectName is Harbor's project name rule (src/pkg/project/manager.go).
+var harborProjectName = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+
+// harborNameError applies Harbor's create-time name checks: registry names
+// up to 64 bytes (controller/registry), project names by regex, up to 255.
+func harborNameError(path, name string) string {
+	switch {
+	case path == "/api/v2.0/registries" && len(name) > 64:
+		return "the max length of name is 64"
+	case path == "/api/v2.0/projects" && (len(name) > 255 || !harborProjectName.MatchString(name)):
+		return "project name is not in lower case or contains illegal characters"
+	}
+	return ""
+}
+
+// Names Harbor rejects left an endpoint without a project and a failing
+// retry every few minutes: xn-- labels and doubled hyphens break the project
+// name rule, long hosts the 64-byte registry name limit.
+func TestEnsureProxyCacheNamesHarborAccepts(t *testing.T) {
+	long := strings.Repeat("a", 40) + "." + strings.Repeat("b", 30) + ".example.com"
+	for _, host := range []string{"xn--bcher-kva.ch", "my--registry.example.com", long, long + ":5000", "[fd00::1]:5000"} {
+		f, c := newFake(t)
+		project, err := c.EnsureProxyCache(t.Context(), host)
+		if err != nil {
+			t.Errorf("%s: %v", host, err)
+			continue
+		}
+		if !harborProjectName.MatchString(project) || !strings.HasPrefix(project, "proxy-") {
+			t.Errorf("%s: project %q", host, project)
+		}
+		if r := f.registries[0]; len(fmt.Sprint(r["name"])) > 64 || r["url"] != "https://"+host {
+			t.Errorf("%s: registry %v", host, r)
+		}
+	}
+	// Truncated names stay distinct.
+	_, c := newFake(t)
+	a, errA := c.EnsureProxyCache(t.Context(), long)
+	b, errB := c.EnsureProxyCache(t.Context(), long+":5000")
+	if errA != nil || errB != nil || a == b {
+		t.Errorf("%q %v, %q %v", a, errA, b, errB)
+	}
+	if Slug("quay.io") != "quay-io" || Slug("registry.example.com:5000") != "registry-example-com-5000" {
+		t.Error("names of ordinary hosts changed")
+	}
+}
+
+// QUAY.IO. resolves like quay.io; it gets quay.io's names and URL.
+func TestProvisionerNormalizesHosts(t *testing.T) {
+	f, c := newFake(t)
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"quay.io"}}, &lineLog{})
+	p.Provision(unmappedHosts("QUAY.IO.", "quay.io"))
+	waitPosts(t, f, 2)
+	time.Sleep(100 * time.Millisecond)
+	if got := posts(f); len(got) != 2 || !strings.Contains(got[0], `"name":"auto-quay-io"`) || !strings.Contains(got[0], `"url":"https://quay.io"`) {
+		t.Errorf("posts %v", got)
 	}
 }

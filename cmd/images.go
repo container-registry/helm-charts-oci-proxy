@@ -109,7 +109,13 @@ func (c imageConfig) build(ctx context.Context, log harbor.Logger) (*manifest.Im
 		})
 	}
 	if c.autoProvision {
-		ic.Provision = harbor.NewProvisioner(ctx, hc, hs, harbor.ProvisionConfig{Allow: c.provisionHosts, AllowPrivate: c.allowPrivate}, log)
+		var targets []string
+		for _, h := range c.mirrors.Hosts() {
+			t, _ := c.mirrors.Lookup(h)
+			host, _, _ := strings.Cut(t, "/")
+			targets = append(targets, host)
+		}
+		ic.Provision = harbor.NewProvisioner(ctx, hc, hs, harbor.ProvisionConfig{Allow: c.provisionHosts, AllowPrivate: c.allowPrivate, Targets: targets}, log)
 	}
 	return ic, nil
 }
