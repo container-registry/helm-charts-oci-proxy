@@ -163,12 +163,26 @@ func newScanner(ctx context.Context, body []byte, dir string, opt Options) *scan
 		parents: map[*yaml.Node][]parentKey{}, paths: map[*yaml.Node][]string{}, nodes: map[int]*yaml.Node{}}
 }
 
+// maxKeyDepth bounds the keys of a key path. Real values nest a few dozen
+// keys deep; aliases of maps in sequence items chain paths without nesting.
+const maxKeyDepth = 128
+
 // keyPaths returns the dot-separated key paths a node is reachable under,
 // through every alias, at most maxPaths. Paths through sequences are left
 // out: Helm replaces sequences of a parent's values instead of merging them.
-func (s *scanner) keyPaths(n *yaml.Node) []string {
-	if ps, ok := s.paths[n]; ok {
+// Every byte of a path is charged to the work budget.
+func (s *scanner) keyPaths(n *yaml.Node) []string { return s.keyPathsAt(n, 0) }
+
+func (s *scanner) keyPathsAt(n *yaml.Node, depth int) []string {
+	if ps, ok := s.paths[n]; ok || s.err != nil {
 		return ps
+	}
+	if depth > maxKeyDepth {
+		s.err = fmt.Errorf("line %d: key path deeper than %d keys", n.Line, maxKeyDepth)
+		return nil
+	}
+	if s.err = s.spend(1); s.err != nil {
+		return nil
 	}
 	// Marks n in progress, so an alias of its own ancestor ends here.
 	s.paths[n] = nil
@@ -177,9 +191,16 @@ func (s *scanner) keyPaths(n *yaml.Node) []string {
 		from := []string{""}
 		if pk.mapping != nil {
 			from = nil
-			for _, q := range s.keyPaths(pk.mapping) {
-				from = append(from, childPath(q, pk.key))
+			for _, q := range s.keyPathsAt(pk.mapping, depth+1) {
+				p := childPath(q, pk.key)
+				if s.err = s.spend(len(p)); s.err != nil {
+					return nil
+				}
+				from = append(from, p)
 			}
+		}
+		if s.err != nil {
+			return nil
 		}
 		for _, q := range from {
 			if len(out) < maxPaths && !slices.Contains(out, q) {
@@ -197,7 +218,7 @@ func (s *scanner) spend(n int) error {
 	before := s.work
 	s.work += n
 	if s.work > workBudget {
-		return fmt.Errorf("image discovery exceeds its work budget of %d steps (merge keys multiply work)", workBudget)
+		return fmt.Errorf("image discovery exceeds its work budget of %d steps (merge keys and key paths multiply work)", workBudget)
 	}
 	if s.work/ctxCheckEvery != before/ctxCheckEvery {
 		return s.ctx.Err()
@@ -518,16 +539,24 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Nod
 // ingress-nginx renders global.image.registry/ingress-nginx/controller, and a
 // docker.io target inserted there would double the registry.
 func (s *scanner) finish() {
+	if s.err != nil {
+		return
+	}
 	// Lookups during the walk cached paths before every alias was read.
 	clear(s.paths)
 	for i, n := range s.nodes {
-		s.findings[i].Paths = s.keyPaths(n)
+		if s.findings[i].Paths = s.keyPaths(n); s.err != nil {
+			return
+		}
 	}
 	for _, n := range s.registryMaps {
 		for _, p := range s.keyPaths(n) {
 			if p != "" && !slices.Contains(s.layout.Registries, p) {
 				s.layout.Registries = append(s.layout.Registries, p)
 			}
+		}
+		if s.err != nil {
+			return
 		}
 	}
 	for _, r := range s.implicit {
