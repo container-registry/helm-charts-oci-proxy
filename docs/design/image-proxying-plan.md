@@ -455,6 +455,22 @@ Decision 21 changed it.
     template, which discovery cannot see, sets `REWRITE_IMPLICIT_REGISTRY=false`. Decision 3 and the "stays off by
     default" notes below record the earlier state.
 
+## Decisions (2026-12-28): gaps against helmper and charts-syncer
+
+22. **A tag taken from `appVersion` is a heuristic and is reported as one**, with `"tagAssumed": true` on the entry, in
+    `rewritten` and `unmapped`. metrics-server 3.14.0 has `appVersion: 0.9.0` and renders `v0.9.0`; the bulk data has
+    11 of 330 rewritten images in 10 charts where the tag differs by the `v`, plus untagged `kubectl` images in 4
+    charts. The alternative was to leave the tag out of `from` and `to`. An extra field was chosen because
+    the guess is right for most charts and an operator wants to see it, because `from` and `to` keep their meaning and
+    stay usable by a reader that ignores the field, and because a missing tag already means something else: the tag is
+    a template, or the chart has no `appVersion`. A stated tag wins over an assumed one for the same reference. The
+    entry is not corrected after pre-warming found the real tag: the manifest is content-addressed and was served
+    before any registry was asked, and no registry is asked in the request path.
+    Pre-warming requests the assumed tag, and only after a 404 for that manifest the form with the `v` added or removed.
+    Any other error, a 404 of the registry's ping and a missing platform of an index do not trigger it, and a stated
+    tag is never varied. `kubectl` gets no special case: the cluster version is unknown, both forms answer 404, and the
+    log says that the tag was assumed. The rewritten chart does not change.
+
 ## Memory check (2026-12-20)
 
 `hack/replay` is the load rig of the blob-store OOM analysis (`hack/README.md`): it replays registry requests from an

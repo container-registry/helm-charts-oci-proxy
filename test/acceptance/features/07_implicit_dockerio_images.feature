@@ -16,7 +16,7 @@ Feature: 7. Implicit docker.io images
       """
     And the annotation "rewritten" contains:
       """
-      [{"from": "nginx:1.16.0", "to": "harbor.example.com/dockerhub-proxy/library/nginx:1.16.0"}]
+      [{"from": "nginx:1.16.0", "to": "harbor.example.com/dockerhub-proxy/library/nginx:1.16.0", "tagAssumed": true}]
       """
     And no rendered image contains "harbor.example.com" twice
 
@@ -37,8 +37,8 @@ Feature: 7. Implicit docker.io images
 
     Examples:
       | implicit | nginx                                                   | annotation | entry                                                                                    |
-      | false    | nginx:1.16.0                                            | unmapped   | {"from": "nginx:1.16.0", "reason": "implicit-registry-disabled"}                         |
-      | true     | harbor.example.com/dockerhub-proxy/library/nginx:1.16.0 | rewritten  | {"from": "nginx:1.16.0", "to": "harbor.example.com/dockerhub-proxy/library/nginx:1.16.0"} |
+      | false    | nginx:1.16.0                                            | unmapped   | {"from": "nginx:1.16.0", "reason": "implicit-registry-disabled", "tagAssumed": true}                         |
+      | true     | harbor.example.com/dockerhub-proxy/library/nginx:1.16.0 | rewritten  | {"from": "nginx:1.16.0", "to": "harbor.example.com/dockerhub-proxy/library/nginx:1.16.0", "tagAssumed": true} |
 
   Scenario: A reference without a registry next to a sibling registry key is not rewritten
     Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=docker.io=harbor.example.com/dockerhub-proxy,ghcr.io=harbor.example.com/ghcr-proxy REWRITE_IMPLICIT_REGISTRY=true

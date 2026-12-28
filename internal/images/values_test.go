@@ -50,7 +50,7 @@ func TestRewriteValuesCases(t *testing.T) {
 			in:   "image:\n  # registry: quay.io\n  repository: quay.io/jetstack/cert-manager-controller\n  # tag: vX.Y.Z\n",
 			want: "image:\n  # registry: quay.io\n  repository: harbor.example.com/quay-proxy/jetstack/cert-manager-controller\n  # tag: vX.Y.Z\n",
 			rewritten: []Rewritten{{From: "quay.io/jetstack/cert-manager-controller:9.9.9",
-				To: "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:9.9.9"}},
+				To: "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:9.9.9", TagAssumed: true}},
 		},
 		{
 			name: "bitnami registry key",
@@ -135,14 +135,14 @@ func TestRewriteValuesCases(t *testing.T) {
 		{
 			name:     "implicit docker.io disabled",
 			in:       "image:\n  repository: nginx\n  tag: \"\"\n",
-			unmapped: []Unmapped{{From: "nginx:9.9.9", Reason: ReasonImplicitDisabled, Host: "docker.io"}},
+			unmapped: []Unmapped{{From: "nginx:9.9.9", Reason: ReasonImplicitDisabled, TagAssumed: true, Host: "docker.io"}},
 		},
 		{
 			name:      "implicit docker.io enabled",
 			in:        "image:\n  repository: nginx\n  tag: \"\"\n",
 			implicit:  true,
 			want:      "image:\n  repository: harbor.example.com/dockerhub-proxy/library/nginx\n  tag: \"\"\n",
-			rewritten: []Rewritten{{From: "nginx:9.9.9", To: "harbor.example.com/dockerhub-proxy/library/nginx:9.9.9"}},
+			rewritten: []Rewritten{{From: "nginx:9.9.9", To: "harbor.example.com/dockerhub-proxy/library/nginx:9.9.9", TagAssumed: true}},
 		},
 		{
 			name:      "implicit with namespace",
@@ -162,8 +162,8 @@ func TestRewriteValuesCases(t *testing.T) {
 			in:   "a:\n  repository: ghcr.io/x/a\n  tag: ~\nb:\n  repository: ghcr.io/x/b\n  tag: null\n  digest: ~\n",
 			want: "a:\n  repository: harbor.example.com/ghcr-proxy/x/a\n  tag: ~\nb:\n  repository: harbor.example.com/ghcr-proxy/x/b\n  tag: null\n  digest: ~\n",
 			rewritten: []Rewritten{
-				{From: "ghcr.io/x/a:9.9.9", To: "harbor.example.com/ghcr-proxy/x/a:9.9.9"},
-				{From: "ghcr.io/x/b:9.9.9", To: "harbor.example.com/ghcr-proxy/x/b:9.9.9"},
+				{From: "ghcr.io/x/a:9.9.9", To: "harbor.example.com/ghcr-proxy/x/a:9.9.9", TagAssumed: true},
+				{From: "ghcr.io/x/b:9.9.9", To: "harbor.example.com/ghcr-proxy/x/b:9.9.9", TagAssumed: true},
 			},
 		},
 		{

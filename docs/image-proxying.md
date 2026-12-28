@@ -331,6 +331,13 @@ The OCI manifest the proxy serves carries two annotations. Each value is a JSON 
 | `io.container-registry.chartproxy.images.rewritten` | list of `{"from": "<original reference>", "to": "<rewritten reference>"}`, one entry per distinct pair; a reference found in both `values.yaml` and the `images` annotation appears once. A registry-only key appears as its value, `{"from": "quay.io", "to": "harbor.example.com/quay-proxy"}` or `{"from": "ghcr.io/dapr", "to": "harbor.example.com/ghcr-proxy/dapr"}`, and a reference with a templated tag or digest without them |
 | `io.container-registry.chartproxy.images.unmapped` | list of `{"from": "<reference or path>", "reason": "<reason>"}` |
 
+An entry of either list has `"tagAssumed": true` when no value states the tag and the proxy filled in the chart's
+`appVersion`. That is a guess: the proxy does not render the chart and asks no registry while it serves one. Most
+charts render `appVersion` as it is, but metrics-server 3.14.0 renders `v0.9.0` for `appVersion: 0.9.0`, and the
+untagged `kubectl` image of kube-prometheus-stack follows the Kubernetes version. The registry, repository and
+rewrite of such an entry are certain; only its tag is not. Without the field the tag, or its absence, is what the
+chart states. When one place of a chart states the tag and another leaves it out, the entry is not marked.
+
 Reasons in `unmapped`:
 
 | Reason | Meaning |
@@ -380,15 +387,15 @@ With the setup of chapter 2, the `rewritten` list contains:
 ```json
 [
   {"from": "quay.io/jetstack/cert-manager-controller:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1"},
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1", "tagAssumed": true},
   {"from": "quay.io/jetstack/cert-manager-webhook:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-webhook:v1.17.1"},
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-webhook:v1.17.1", "tagAssumed": true},
   {"from": "quay.io/jetstack/cert-manager-cainjector:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-cainjector:v1.17.1"},
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-cainjector:v1.17.1", "tagAssumed": true},
   {"from": "quay.io/jetstack/cert-manager-acmesolver:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-acmesolver:v1.17.1"},
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-acmesolver:v1.17.1", "tagAssumed": true},
   {"from": "quay.io/jetstack/cert-manager-startupapicheck:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-startupapicheck:v1.17.1"}
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-startupapicheck:v1.17.1", "tagAssumed": true}
 ]
 ```
 
@@ -403,7 +410,9 @@ carries the `unmapped` annotation.
 
 - Every `to` value equals its `from` value with the mapped registry host replaced by the target; the remainder
   of the string is identical.
-- Every image `helm template` renders from a `rewritten` entry equals that entry's `to`.
+- Every image `helm template` renders from a `rewritten` entry without `tagAssumed` equals that entry's `to`, unless
+  its template composes the tag (adds a suffix such as `-distroless`). With `tagAssumed` compare the repository; the
+  rendered tag can differ.
 
 ### Counters
 
@@ -532,8 +541,10 @@ image:
 - The registry is the first path segment of `repository` when it contains a `.` or `:` or is `localhost`.
   `quay.io` qualifies; the proxy replaces that prefix of `repository`.
 - A commented-out key is not a value. It stays a comment, byte for byte.
-- An empty or missing `tag` is reported with the chart's `appVersion` (`v1.17.1`), because that is what the
-  chart's templates render. The proxy does not write a tag into `values.yaml`.
+- An empty or missing `tag` is reported with the chart's `appVersion` (`v1.17.1`) and marked `"tagAssumed": true`.
+  cert-manager's templates render exactly that; other charts add a `v` or use another default, which the proxy cannot
+  see ([chapter 4](#annotation-format)). The proxy does not write a tag into `values.yaml`, so a wrong assumption
+  never changes what the chart deploys.
 - A `digest` is kept unchanged. `repo:tag@sha256:...` keeps both tag and digest.
 - A tag is reported, and pre-warmed, as Helm renders it: `tag: 1.10` is reported as `1.1`, `tag: 1000000` as
   `1e+06`, because Helm reads an unquoted number as a floating-point value. That is a bug in the chart; the proxy
@@ -569,7 +580,7 @@ grep -n 'repository: ' cert-manager/values.yaml
 ```
 
 Line numbers match upstream; the comment `# registry: quay.io` is unchanged. The `rewritten` annotation lists
-each reference with tag `v1.17.1` (chapter 4).
+each reference with tag `v1.17.1` and `tagAssumed` (chapter 4).
 
 ## 7. Implicit docker.io images
 
@@ -655,9 +666,9 @@ discovered and does not appear in either annotation.
 
 ### Verify
 
-- With `false`, `unmapped` contains `{"from": "nginx:1.16.0", "reason": "implicit-registry-disabled"}`.
+- With `false`, `unmapped` contains `{"from": "nginx:1.16.0", "reason": "implicit-registry-disabled", "tagAssumed": true}`.
 - With `true` (default), `rewritten` contains
-  `{"from": "nginx:1.16.0", "to": "harbor.example.com/dockerhub-proxy/library/nginx:1.16.0"}`.
+  `{"from": "nginx:1.16.0", "to": "harbor.example.com/dockerhub-proxy/library/nginx:1.16.0", "tagAssumed": true}`.
 - No rendered image contains the target host twice.
 
 ## 8. Pre-warming the cache
@@ -682,6 +693,11 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   upstream, `tag` warms an image the runtime never pulls. References with only a tag or only a digest are
   requested by that one in every mode; a reference with neither, from a chart without tag and `appVersion`, is
   requested as `:latest`, which is what the runtime pulls.
+- A tag assumed from `appVersion` ([chapter 4](#annotation-format)) is requested as reported. When the target answers
+  404 for it, the same version is requested once more with a leading `v` added or removed: `0.9.0`, then `v0.9.0`. Any
+  other answer, such as 401 or 500, says nothing about the tag and is not followed by the second form. When both are
+  missing, as for an untagged `kubectl` image, the failure is logged as an assumed tag and counted in
+  `prewarm_failures`. A tag the chart states is never changed.
 - Requests to targets on the `HARBOR_URL` host authenticate with `HARBOR_USERNAME` / `HARBOR_PASSWORD`. Requests
   to other targets are anonymous.
 - `PREWARM_BLOBS=true`: also requests the layers and config blobs, so Harbor stores the image content, not only

@@ -84,8 +84,8 @@ func TestLayoutNameAlias(t *testing.T) {
 			want: "proxy:\n  image:\n    name: harbor.example.com/l5d-proxy/linkerd/proxy\n    pullPolicy: \"\"\n    version: \"\"\n" +
 				"debugContainer:\n  image:\n    name: harbor.example.com/l5d-proxy/linkerd/debug\n",
 			rewritten: []Rewritten{
-				{From: "cr.l5d.io/linkerd/proxy:9.9.9", To: "harbor.example.com/l5d-proxy/linkerd/proxy:9.9.9"},
-				{From: "cr.l5d.io/linkerd/debug:9.9.9", To: "harbor.example.com/l5d-proxy/linkerd/debug:9.9.9"},
+				{From: "cr.l5d.io/linkerd/proxy:9.9.9", To: "harbor.example.com/l5d-proxy/linkerd/proxy:9.9.9", TagAssumed: true},
+				{From: "cr.l5d.io/linkerd/debug:9.9.9", To: "harbor.example.com/l5d-proxy/linkerd/debug:9.9.9", TagAssumed: true},
 			},
 		},
 		{
@@ -110,8 +110,8 @@ func TestLayoutNameAlias(t *testing.T) {
 
 func TestLayoutRegistryOnlyKeys(t *testing.T) {
 	certManagerUnmapped := []Unmapped{
-		{From: "cert-manager-controller:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub},
-		{From: "cert-manager-webhook:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub},
+		{From: "cert-manager-controller:9.9.9", Reason: ReasonImplicitDisabled, TagAssumed: true, Host: DockerHub},
+		{From: "cert-manager-webhook:9.9.9", Reason: ReasonImplicitDisabled, TagAssumed: true, Host: DockerHub},
 	}
 	ingressNginx := "global:\n  image:\n    registry: registry.k8s.io\ncontroller:\n  image:\n    # registry: registry.k8s.io\n" +
 		"    image: ingress-nginx/controller\n    tag: \"v1.15.1\"\n"
@@ -141,7 +141,7 @@ func TestLayoutRegistryOnlyKeys(t *testing.T) {
 			in:        "defaultRegistry: cr.l5d.io/linkerd\nmetricsAPI:\n  image:\n    registry: \"\"\n    name: metrics-api\n    tag: \"\"\n",
 			want:      "defaultRegistry: harbor.example.com/l5d-proxy/linkerd\nmetricsAPI:\n  image:\n    registry: \"\"\n    name: metrics-api\n    tag: \"\"\n",
 			rewritten: []Rewritten{{From: "cr.l5d.io/linkerd", To: "harbor.example.com/l5d-proxy/linkerd", Partial: true}},
-			unmapped:  []Unmapped{{From: "metrics-api:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+			unmapped:  []Unmapped{{From: "metrics-api:9.9.9", Reason: ReasonImplicitDisabled, TagAssumed: true, Host: DockerHub}},
 		},
 		{
 			name:      "dapr: global.registry with a namespace",
@@ -176,7 +176,7 @@ func TestLayoutRegistryOnlyKeys(t *testing.T) {
 			want:      "_internal_defaults_do_not_set:\n  hub: \"\"\n  tag: \"\"\n  image: pilot\n  global:\n    hub: harbor.example.com/dockerhub-proxy/istio\n    tag: 1.31.0\n",
 			implicit:  true,
 			rewritten: []Rewritten{{From: "docker.io/istio", To: "harbor.example.com/dockerhub-proxy/istio", Partial: true}},
-			unmapped:  []Unmapped{{From: "pilot:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+			unmapped:  []Unmapped{{From: "pilot:9.9.9", Reason: ReasonImplicitDisabled, TagAssumed: true, Host: DockerHub}},
 		},
 		{
 			name:     "unmapped registry-only key",
@@ -206,7 +206,7 @@ func TestLayoutRegistryOnlyKeys(t *testing.T) {
 			in:   "image:\n  repository: registry.k8s.io/external-dns/external-dns\nregistry: txt\n",
 			want: "image:\n  repository: harbor.example.com/k8s-proxy/external-dns/external-dns\nregistry: txt\n",
 			rewritten: []Rewritten{{From: "registry.k8s.io/external-dns/external-dns:9.9.9",
-				To: "harbor.example.com/k8s-proxy/external-dns/external-dns:9.9.9"}},
+				To: "harbor.example.com/k8s-proxy/external-dns/external-dns:9.9.9", TagAssumed: true}},
 		},
 		{
 			name: "traefik hub map",
@@ -245,7 +245,7 @@ func TestLayoutRegistryAliasesInImageMap(t *testing.T) {
 			name:     "empty hub keeps implicit docker.io off",
 			in:       "hub: \"\"\nimage: pilot\n",
 			implicit: true,
-			unmapped: []Unmapped{{From: "pilot:9.9.9", Reason: ReasonImplicitDisabled, Host: DockerHub}},
+			unmapped: []Unmapped{{From: "pilot:9.9.9", Reason: ReasonImplicitDisabled, TagAssumed: true, Host: DockerHub}},
 		},
 	})
 }
@@ -281,7 +281,7 @@ func TestLayoutImageSuffixKeys(t *testing.T) {
 			in:   "controllerImage: cr.l5d.io/linkerd/controller\ncontrollerImageVersion: \"\"\ngateway:\n  pauseImage: \"registry.k8s.io/pause:3.2\"\n",
 			want: "controllerImage: harbor.example.com/l5d-proxy/linkerd/controller\ncontrollerImageVersion: \"\"\ngateway:\n  pauseImage: \"harbor.example.com/k8s-proxy/pause:3.2\"\n",
 			rewritten: []Rewritten{
-				{From: "cr.l5d.io/linkerd/controller:9.9.9", To: "harbor.example.com/l5d-proxy/linkerd/controller:9.9.9"},
+				{From: "cr.l5d.io/linkerd/controller:9.9.9", To: "harbor.example.com/l5d-proxy/linkerd/controller:9.9.9", TagAssumed: true},
 				{From: "registry.k8s.io/pause:3.2", To: "harbor.example.com/k8s-proxy/pause:3.2"},
 			},
 		},
@@ -335,15 +335,15 @@ func TestLayoutRefsUnderImageMap(t *testing.T) {
 			in:   "images:\n  tag: \"\"\n  operator: ghcr.io/kedacore/http-add-on-operator\n  scaler: ghcr.io/kedacore/http-add-on-scaler\n",
 			want: "images:\n  tag: \"\"\n  operator: harbor.example.com/ghcr-proxy/kedacore/http-add-on-operator\n  scaler: harbor.example.com/ghcr-proxy/kedacore/http-add-on-scaler\n",
 			rewritten: []Rewritten{
-				{From: "ghcr.io/kedacore/http-add-on-operator:9.9.9", To: "harbor.example.com/ghcr-proxy/kedacore/http-add-on-operator:9.9.9"},
-				{From: "ghcr.io/kedacore/http-add-on-scaler:9.9.9", To: "harbor.example.com/ghcr-proxy/kedacore/http-add-on-scaler:9.9.9"},
+				{From: "ghcr.io/kedacore/http-add-on-operator:9.9.9", To: "harbor.example.com/ghcr-proxy/kedacore/http-add-on-operator:9.9.9", TagAssumed: true},
+				{From: "ghcr.io/kedacore/http-add-on-scaler:9.9.9", To: "harbor.example.com/ghcr-proxy/kedacore/http-add-on-scaler:9.9.9", TagAssumed: true},
 			},
 		},
 		{
 			name:      "an image map with a repository has no child references",
 			in:        "image:\n  repository: ghcr.io/x/y\n  extra: quay.io/a/b:1\n",
 			want:      "image:\n  repository: harbor.example.com/ghcr-proxy/x/y\n  extra: quay.io/a/b:1\n",
-			rewritten: []Rewritten{{From: "ghcr.io/x/y:9.9.9", To: "harbor.example.com/ghcr-proxy/x/y:9.9.9"}},
+			rewritten: []Rewritten{{From: "ghcr.io/x/y:9.9.9", To: "harbor.example.com/ghcr-proxy/x/y:9.9.9", TagAssumed: true}},
 		},
 	})
 }

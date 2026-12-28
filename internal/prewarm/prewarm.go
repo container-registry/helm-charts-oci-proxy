@@ -9,6 +9,7 @@ import (
 	"expvar"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 )
 
 var (
@@ -184,6 +186,27 @@ func warmRefs(to string, mode Reference) []string {
 	return []string{repo + ":latest"}
 }
 
+// alternativeTag returns the other spelling of a version tag, with or without
+// a leading "v", and "" for a tag that is no version.
+func alternativeTag(tag string) string {
+	digit := func(s string) bool { return s != "" && s[0] >= '0' && s[0] <= '9' }
+	switch {
+	case digit(tag):
+		return "v" + tag
+	case strings.HasPrefix(tag, "v") && digit(tag[1:]):
+		return tag[1:]
+	}
+	return ""
+}
+
+// missingTag reports whether err is the registry's 404 for the manifest of
+// ref itself, not for its ping, its token service or anything ref refers to.
+func missingTag(err error, ref name.Reference) bool {
+	var te *transport.Error
+	return errors.As(err, &te) && te.StatusCode == http.StatusNotFound &&
+		te.Request != nil && strings.HasSuffix(te.Request.URL.Path, "/manifests/"+ref.Identifier())
+}
+
 func (p *Prewarmer) warm(ctx context.Context, r images.Rewritten) error {
 	refs := warmRefs(r.To, p.cfg.Reference)
 	host, _, _ := strings.Cut(refs[0], "/")
@@ -204,6 +227,18 @@ func (p *Prewarmer) warm(ctx context.Context, r images.Rewritten) error {
 		ref, err := name.ParseReference(s, opts...)
 		if err == nil {
 			err = p.warmRef(ctx, puller, ref)
+		}
+		// Templates render appVersion as is or with a "v" added or removed.
+		if r.TagAssumed && ref != nil && missingTag(err, ref) {
+			err = fmt.Errorf("%w (the tag is assumed from appVersion)", err)
+			if alt := alternativeTag(ref.Identifier()); alt != "" {
+				other := ref.Context().Tag(alt)
+				if aerr := p.warmRef(ctx, puller, other); aerr != nil {
+					err = errors.Join(err, fmt.Errorf("%s: %w", other, aerr))
+				} else {
+					err = nil
+				}
+			}
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", s, err))

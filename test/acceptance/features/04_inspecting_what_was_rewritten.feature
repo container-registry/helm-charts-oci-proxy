@@ -13,15 +13,15 @@ Feature: 4. Inspecting what was rewritten
       """
       [
         {"from": "quay.io/jetstack/cert-manager-controller:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1"},
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1", "tagAssumed": true},
         {"from": "quay.io/jetstack/cert-manager-webhook:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-webhook:v1.17.1"},
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-webhook:v1.17.1", "tagAssumed": true},
         {"from": "quay.io/jetstack/cert-manager-cainjector:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-cainjector:v1.17.1"},
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-cainjector:v1.17.1", "tagAssumed": true},
         {"from": "quay.io/jetstack/cert-manager-acmesolver:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-acmesolver:v1.17.1"},
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-acmesolver:v1.17.1", "tagAssumed": true},
         {"from": "quay.io/jetstack/cert-manager-startupapicheck:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-startupapicheck:v1.17.1"}
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-startupapicheck:v1.17.1", "tagAssumed": true}
       ]
       """
     And the manifest has no annotation "io.container-registry.chartproxy.images.unmapped"
@@ -37,11 +37,11 @@ Feature: 4. Inspecting what was rewritten
     And the annotation "unmapped" is exactly:
       """
       [
-        {"from": "quay.io/jetstack/cert-manager-controller:v1.17.1", "reason": "no-mapping"},
-        {"from": "quay.io/jetstack/cert-manager-webhook:v1.17.1", "reason": "no-mapping"},
-        {"from": "quay.io/jetstack/cert-manager-cainjector:v1.17.1", "reason": "no-mapping"},
-        {"from": "quay.io/jetstack/cert-manager-acmesolver:v1.17.1", "reason": "no-mapping"},
-        {"from": "quay.io/jetstack/cert-manager-startupapicheck:v1.17.1", "reason": "no-mapping"}
+        {"from": "quay.io/jetstack/cert-manager-controller:v1.17.1", "reason": "no-mapping", "tagAssumed": true},
+        {"from": "quay.io/jetstack/cert-manager-webhook:v1.17.1", "reason": "no-mapping", "tagAssumed": true},
+        {"from": "quay.io/jetstack/cert-manager-cainjector:v1.17.1", "reason": "no-mapping", "tagAssumed": true},
+        {"from": "quay.io/jetstack/cert-manager-acmesolver:v1.17.1", "reason": "no-mapping", "tagAssumed": true},
+        {"from": "quay.io/jetstack/cert-manager-startupapicheck:v1.17.1", "reason": "no-mapping", "tagAssumed": true}
       ]
       """
     And the chart layer digest equals "rewriting disabled"
@@ -52,6 +52,17 @@ Feature: 4. Inspecting what was rewritten
     When I fetch the manifest of "charts.jetstack.io/cert-manager" version "1.17.1"
     Then the manifest has no annotation "io.container-registry.chartproxy.images.rewritten"
     And the manifest has no annotation "io.container-registry.chartproxy.images.unmapped"
+
+  Scenario: A tag taken from appVersion is marked, because the templates may render another one
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=registry.k8s.io=harbor.example.com/k8s-proxy
+    When I render "charts.example.com/fixtures/assumed-tag" version "0.1.0" through the proxy
+    And I fetch the manifest of "charts.example.com/fixtures/assumed-tag" version "0.1.0"
+    Then the rendered images include "harbor.example.com/k8s-proxy/metrics-server/metrics-server:v0.9.0"
+    And the annotation "rewritten" is exactly:
+      """
+      [{"from": "registry.k8s.io/metrics-server/metrics-server:0.9.0",
+        "to": "harbor.example.com/k8s-proxy/metrics-server/metrics-server:0.9.0", "tagAssumed": true}]
+      """
 
   Scenario: Every "to" is its "from" with the registry host replaced, and helm template renders the "to"
     Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=ghcr.io=harbor.example.com/ghcr-proxy,docker.io=harbor.example.com/dockerhub-proxy

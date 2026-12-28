@@ -232,9 +232,10 @@ func sha256Digest(b []byte) string {
 }
 
 type imageEntry struct {
-	From   string `json:"from"`
-	To     string `json:"to,omitempty"`
-	Reason string `json:"reason,omitempty"`
+	From       string `json:"from"`
+	To         string `json:"to,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	TagAssumed bool   `json:"tagAssumed,omitempty"`
 }
 
 func annotationKey(kind string) string {

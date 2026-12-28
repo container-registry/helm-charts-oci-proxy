@@ -27,7 +27,7 @@ func TestRepositoryAndImageKeysCompose(t *testing.T) {
 				name: "version from appVersion", implicit: implicit, tmpl: tmpl,
 				in:        "op:\n  repository: nvcr.io/nvidia\n  image: gpu-operator\n",
 				want:      "harbor.example.com/nvcr-proxy/nvidia/gpu-operator:9.9.9",
-				rewritten: []Rewritten{{From: "nvcr.io/nvidia/gpu-operator:9.9.9", To: "harbor.example.com/nvcr-proxy/nvidia/gpu-operator:9.9.9"}},
+				rewritten: []Rewritten{{From: "nvcr.io/nvidia/gpu-operator:9.9.9", To: "harbor.example.com/nvcr-proxy/nvidia/gpu-operator:9.9.9", TagAssumed: true}},
 			},
 			{
 				name: "docker.io namespace is not a library image", implicit: implicit, tmpl: tmpl,

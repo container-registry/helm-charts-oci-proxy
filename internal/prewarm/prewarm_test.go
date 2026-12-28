@@ -33,6 +33,8 @@ type testRegistry struct {
 	delay   time.Duration
 	// notFound paths are answered 404 and still recorded.
 	notFound map[string]bool
+	// status paths are answered with that status and still recorded.
+	status map[string]int
 
 	mu       sync.Mutex
 	reqs     []string
@@ -54,7 +56,9 @@ func (r *testRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.peak = max(r.peak, r.inflight)
 	r.mu.Unlock()
 	time.Sleep(r.delay)
-	if r.notFound[req.URL.Path] {
+	if s := r.status[req.URL.Path]; s != 0 {
+		w.WriteHeader(s)
+	} else if r.notFound[req.URL.Path] {
 		w.WriteHeader(http.StatusNotFound)
 	} else {
 		r.backend.ServeHTTP(w, req)

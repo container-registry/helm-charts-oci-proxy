@@ -365,7 +365,7 @@ func (r rewriteResult) dropped() []images.Unmapped {
 	for _, rw := range rep.Rewritten {
 		if !seen[rw.From] {
 			seen[rw.From] = true
-			dropped = append(dropped, images.Unmapped{From: rw.From, Reason: images.ReasonImagesAnnotation})
+			dropped = append(dropped, images.Unmapped{From: rw.From, Reason: images.ReasonImagesAnnotation, TagAssumed: rw.TagAssumed})
 		}
 	}
 	// The annotation entry that could not be rewritten names the same

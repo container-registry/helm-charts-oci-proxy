@@ -1,7 +1,7 @@
 Feature: 6. Registry inside repository and tags from appVersion
   Charts without a registry key, such as cert-manager, carry the registry as the first path segment
   of repository. A commented-out key is not a value. An empty or missing tag is reported with the
-  chart's appVersion.
+  chart's appVersion and marked as assumed.
 
   Background:
     Given the chart repositories of the user guide are served
@@ -26,7 +26,7 @@ Feature: 6. Registry inside repository and tags from appVersion
     Then the annotation "rewritten" contains:
       """
       [{"from": "quay.io/jetstack/cert-manager-controller:v1.17.1",
-        "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1"}]
+        "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1", "tagAssumed": true}]
       """
 
   Scenario: A digest is kept unchanged, also as repo:tag@sha256

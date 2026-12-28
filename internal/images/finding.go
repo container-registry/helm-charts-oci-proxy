@@ -40,7 +40,9 @@ type Finding struct {
 	Base string
 	// Suffix is ":tag", "@digest" or both, as reported.
 	Suffix string
-	// NeedsAppVersion marks a reference without tag or digest.
+	// NeedsAppVersion marks a reference without tag or digest. Its appVersion
+	// tag is a guess: a template may add a "v" (metrics-server) or use another
+	// default altogether (kubectl images).
 	NeedsAppVersion bool
 	// HostLen is the length of the registry host at the start of Base; 0 for
 	// an implicit docker.io reference.
@@ -88,6 +90,8 @@ func (f Finding) Repositories() (from, to string) {
 type Rewritten struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+	// TagAssumed marks a tag no value states: it is the chart's appVersion.
+	TagAssumed bool `json:"tagAssumed,omitempty"`
 	// Partial marks an entry that is not a pullable reference: a registry
 	// from a registry-only key, or a repository whose tag or digest is a
 	// template. It is reported but not pre-warmed.
@@ -98,6 +102,8 @@ type Rewritten struct {
 type Unmapped struct {
 	From   string `json:"from"`
 	Reason string `json:"reason"`
+	// TagAssumed is as in Rewritten.
+	TagAssumed bool `json:"tagAssumed,omitempty"`
 	// Host is not part of the annotation; auto-provisioning needs it.
 	Host string `json:"-"`
 }
@@ -112,33 +118,42 @@ type Report struct {
 func (r Report) Empty() bool { return len(r.Rewritten) == 0 && len(r.Unmapped) == 0 }
 
 // Resolve turns findings into a report. appVersion returns the appVersion of
-// a chart directory.
+// a chart directory. A tag is assumed only while no finding of the same
+// reference states it.
 func Resolve(findings []Finding, appVersion func(dir string) string) Report {
 	var r Report
-	seenR := map[Rewritten]bool{}
-	seenU := map[Unmapped]bool{}
+	seenR := map[Rewritten]int{}
+	seenU := map[Unmapped]int{}
 	for _, f := range findings {
-		suffix := f.Suffix
+		suffix, assumed := f.Suffix, false
 		if f.NeedsAppVersion {
 			if v := appVersion(f.Dir); v != "" {
-				suffix = ":" + v
+				suffix, assumed = ":"+v, true
 			}
 		}
 		from := f.Base + suffix
 		if f.Reason != "" {
-			u := Unmapped{From: from, Reason: f.Reason, Host: f.Host}
-			if !seenU[u] {
-				seenU[u] = true
-				r.Unmapped = append(r.Unmapped, u)
+			key := Unmapped{From: from, Reason: f.Reason, Host: f.Host}
+			i, seen := seenU[key]
+			if !seen {
+				i = len(r.Unmapped)
+				seenU[key] = i
+				r.Unmapped = append(r.Unmapped, key)
+				r.Unmapped[i].TagAssumed = assumed
 			}
+			r.Unmapped[i].TagAssumed = r.Unmapped[i].TagAssumed && assumed
 			continue
 		}
 		_, to := f.Repositories()
-		e := Rewritten{From: from, To: to + suffix, Partial: f.Partial}
-		if !seenR[e] {
-			seenR[e] = true
-			r.Rewritten = append(r.Rewritten, e)
+		key := Rewritten{From: from, To: to + suffix, Partial: f.Partial}
+		i, seen := seenR[key]
+		if !seen {
+			i = len(r.Rewritten)
+			seenR[key] = i
+			r.Rewritten = append(r.Rewritten, key)
+			r.Rewritten[i].TagAssumed = assumed
 		}
+		r.Rewritten[i].TagAssumed = r.Rewritten[i].TagAssumed && assumed
 	}
 	return r
 }
