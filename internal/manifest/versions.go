@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"strings"
+	"time"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/helper"
 	"helm.sh/helm/v3/pkg/repo"
@@ -55,19 +56,17 @@ func versionTags(known, listed []string) []string {
 	return tags
 }
 
-// writeAlias stores the record cached for version also under tag.
-func (m *Manifests) writeAlias(repoKey, version, tag string) bool {
+// writeAlias stores the record cached for version also under tag. With
+// expiry, an expired record is not aliased.
+func (m *Manifests) writeAlias(repoKey, version, tag string, expiry bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	entries := m.records[repoKey]
 	r := entries[version]
-	if r == nil || r.err != nil {
+	if r == nil || r.err != nil || expiry && time.Now().After(r.expires) {
 		return false
 	}
-	if old := entries[tag]; old != nil {
-		if old.err == nil {
-			return true
-		}
+	if old := entries[tag]; old != nil && old.err != nil {
 		m.failures--
 	}
 	entries[tag] = r

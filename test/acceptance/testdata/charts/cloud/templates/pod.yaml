@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-cloud
+spec:
+  containers:
+    - name: ecr
+      image: {{ .Values.ecr.image }}
+    - name: acr
+      image: {{ .Values.acr.image }}

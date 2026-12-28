@@ -1,0 +1,5 @@
+image: quay.io/org/app:1
+
+exporter:
+  enabled: false
+  image: quay.io/org/exporter:2

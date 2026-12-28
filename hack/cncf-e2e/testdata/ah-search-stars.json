@@ -1,0 +1,67 @@
+{
+ "packages": [
+  {
+   "package_id": "7918f2cb-0742-4993-b58a-673129604cf6",
+   "name": "kube-prometheus-stack",
+   "normalized_name": "kube-prometheus-stack",
+   "stars": 1237,
+   "version": "94.2.2",
+   "app_version": "v0.95.2",
+   "deprecated": false,
+   "repository": {
+    "url": "https://prometheus-community.github.io/helm-charts",
+    "cncf": true,
+    "kind": 0,
+    "name": "prometheus-community",
+    "official": false,
+    "display_name": "prometheus-community",
+    "repository_id": "61b55c4e-f8ef-4a51-9595-695560540ca3",
+    "scanner_disabled": false,
+    "organization_name": "prometheus",
+    "verified_publisher": true,
+    "organization_display_name": "Prometheus"
+   }
+  },
+  {
+   "package_id": "f475c82a-27a5-4f71-8413-fe70d31268a2",
+   "name": "cert-manager",
+   "normalized_name": "cert-manager",
+   "stars": 1000,
+   "version": "1.21.3",
+   "app_version": "v1.21.3",
+   "deprecated": false,
+   "repository": {
+    "url": "https://charts.jetstack.io",
+    "kind": 0,
+    "name": "cert-manager",
+    "official": false,
+    "display_name": "cert-manager",
+    "repository_id": "f4c99bff-136d-4481-b701-9964b6c28e6e",
+    "scanner_disabled": false,
+    "organization_name": "cert-manager",
+    "verified_publisher": true,
+    "organization_display_name": "cert-manager"
+   }
+  },
+  {
+   "package_id": "e6f213e9-2add-4cc6-92ba-05a025d1f222",
+   "name": "argo-cd",
+   "normalized_name": "argo-cd",
+   "stars": 848,
+   "version": "10.20.2",
+   "app_version": "v3.6.3",
+   "deprecated": false,
+   "repository": {
+    "url": "https://argoproj.github.io/argo-helm",
+    "kind": 0,
+    "name": "argo",
+    "official": false,
+    "repository_id": "05f5fe20-d21b-4413-8327-715958b51bde",
+    "scanner_disabled": false,
+    "organization_name": "argoproj",
+    "verified_publisher": true,
+    "organization_display_name": "Argo Project"
+   }
+  }
+ ]
+}

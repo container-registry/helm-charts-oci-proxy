@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-own
+spec:
+  containers:
+    - name: harbor
+      image: {{ .Values.harbor.image }}
+    - name: mirror
+      image: {{ .Values.mirror.image }}

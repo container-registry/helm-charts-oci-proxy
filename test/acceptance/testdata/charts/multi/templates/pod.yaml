@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-multi
+spec:
+  containers:
+    - name: dockerhub
+      image: {{ .Values.dockerhub.image }}
+    - name: ghcr
+      image: {{ .Values.ghcr.image }}
+    - name: gcr
+      image: {{ .Values.gcr.image }}
+    - name: other
+      image: {{ .Values.other.image }}

@@ -21,6 +21,13 @@ tasks:
     cmds:
       - go vet ./...
 
+  acceptance:
+    desc: Run the godog acceptance specs of image proxying (test/acceptance); TAGS="@network" or "@harbor" for real upstreams
+    vars:
+      TAGS: '{{default "~@network && ~@harbor" .TAGS}}'
+    cmds:
+      - go test -tags acceptance -count=1 ./test/acceptance/... -godog.tags='{{.TAGS}}' {{.CLI_ARGS}}
+
   e2e-cncf:
     desc: Check every CNCF chart on Artifact Hub through a running proxy (external network; see hack/cncf-e2e)
     vars:
@@ -30,6 +37,17 @@ tasks:
     cmds:
       - go build -o .bin/cncf-e2e ./hack/cncf-e2e
       - .bin/cncf-e2e -proxy {{.PROXY}} -helm {{.HELM}} -out {{.OUT}} {{.CLI_ARGS}}
+
+  e2e-popular:
+    desc: Check the top Artifact Hub charts and CNCF graduated projects' charts through a running proxy and classify rendered images (external network; see hack/cncf-e2e)
+    vars:
+      PROXY: '{{default "http://127.0.0.1:19100" .PROXY}}'
+      HELM: '{{default "helm" .HELM}}'
+      OUT: '{{default "popular-e2e-out" .OUT}}'
+      SETS: '{{default "popular,graduated" .SETS}}'
+    cmds:
+      - go build -o .bin/cncf-e2e ./hack/cncf-e2e
+      - .bin/cncf-e2e -proxy {{.PROXY}} -helm {{.HELM}} -out {{.OUT}} -set {{.SETS}} {{.CLI_ARGS}}
 
   run:
     desc: Build and run the proxy locally with TLS and debug enabled

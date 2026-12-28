@@ -293,6 +293,25 @@ func TestStore_FailureNeverReplacesManifest(t *testing.T) {
 	}
 }
 
+// A version whose record expired is prepared again; when that answers 404,
+// the failure must be cached, or every request repeats the upstream work
+// until the cleanup removes the expired record. A digest keeps resolving.
+func TestStore_FailureReplacesExpiredVersion(t *testing.T) {
+	m := newTestManifests(t, Config{IndexErrorCacheTTL: time.Hour})
+	m.insert("r/demo", &record{digest: "sha256:abc", expires: time.Now().Add(-time.Second)}, "sha256:abc", "1.0.0")
+	m.fail("r/demo", "1.0.0", resultNotFound("r/demo", "1.0.0"))
+	m.fail("r/demo", "sha256:abc", resultNotFound("r/demo", "sha256:abc"))
+	if rerr := m.failed("r/demo", "1.0.0"); rerr == nil {
+		t.Error("the 404 for an expired version was not cached")
+	}
+	if r := m.lookup("r/demo", "sha256:abc"); r == nil || r.err != nil {
+		t.Errorf("digest lookup = %+v, want the expired manifest until cleanup", r)
+	}
+	if m.failures != 1 {
+		t.Errorf("%d failures counted, want 1", m.failures)
+	}
+}
+
 // Prepared charts do not count against the failure budget: with the map full
 // of manifests, a 404 is still remembered and a sweep does not reach the
 // upstream on every request.

@@ -1,0 +1,8 @@
+apiVersion: v2
+name: parent-registry
+version: 0.1.0
+appVersion: "3.2.2"
+description: Modeled on apache-airflow 1.22.0, which overrides the repository of its postgresql subchart.
+dependencies:
+  - name: postgresql
+    version: 13.2.24

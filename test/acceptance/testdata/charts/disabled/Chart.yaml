@@ -1,0 +1,5 @@
+apiVersion: v2
+name: disabled
+version: 0.1.0
+appVersion: "1"
+description: An optional component that is switched off.

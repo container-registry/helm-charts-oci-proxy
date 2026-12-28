@@ -1,0 +1,4 @@
+apiVersion: v2
+name: names
+version: 0.1.0
+description: Images on hosts whose Harbor names need care, a trailing dot and an xn-- label (chapter 9).
