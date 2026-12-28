@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -291,8 +292,10 @@ func (s *scanner) walk(n *yaml.Node, key string, parent *yaml.Node) {
 }
 
 // mappingFields returns the effective keys of a mapping: its own and those it
-// merges with "<<", own keys first, then earlier merges before later ones.
-// The result is computed once per mapping, however often it is merged.
+// merges with "<<". Helm reads values with sigs.k8s.io/yaml, which applies
+// the pairs in document order, so a later key or merge overrides an earlier
+// one; of a "<<" list the earlier entries win. The result is computed once
+// per mapping, however often it is merged.
 func (s *scanner) mappingFields(n *yaml.Node, depth int) (map[string]*yaml.Node, error) {
 	if f, ok := s.fields[n]; ok {
 		return f, nil
@@ -300,47 +303,44 @@ func (s *scanner) mappingFields(n *yaml.Node, depth int) (map[string]*yaml.Node,
 	if depth > maxMergeDepth {
 		return nil, fmt.Errorf("line %d: merge keys nested deeper than %d", n.Line, maxMergeDepth)
 	}
-	own := map[string]*yaml.Node{}
-	var merges []*yaml.Node
+	out := map[string]*yaml.Node{}
+	own := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], resolve(n.Content[i+1])
 		if k.Kind != yaml.ScalarNode || v == nil {
 			continue
 		}
 		if k.ShortTag() == "!!merge" {
+			merges := []*yaml.Node{v}
 			if v.Kind == yaml.SequenceNode {
-				for _, c := range v.Content {
+				merges = merges[:0]
+				for _, c := range slices.Backward(v.Content) {
 					merges = append(merges, resolve(c))
 				}
-			} else {
-				merges = append(merges, v)
+			}
+			for _, m := range merges {
+				if m == nil || m.Kind != yaml.MappingNode {
+					continue
+				}
+				mf, err := s.mappingFields(m, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.spend(len(mf)); err != nil {
+					return nil, err
+				}
+				maps.Copy(out, mf)
 			}
 			continue
 		}
-		if _, dup := own[k.Value]; dup && imageKeys[k.Value] {
+		if own[k.Value] && imageKeys[k.Value] {
 			return nil, fmt.Errorf("line %d: key %q is defined twice in one mapping", k.Line, k.Value)
 		}
-		own[k.Value] = v
+		own[k.Value] = true
+		out[k.Value] = v
 	}
-	for _, m := range merges {
-		if m == nil || m.Kind != yaml.MappingNode {
-			continue
-		}
-		mf, err := s.mappingFields(m, depth+1)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.spend(len(mf)); err != nil {
-			return nil, err
-		}
-		for k, v := range mf {
-			if _, ok := own[k]; !ok {
-				own[k] = v
-			}
-		}
-	}
-	s.fields[n] = own
-	return own, nil
+	s.fields[n] = out
+	return out, nil
 }
 
 func strScalar(n *yaml.Node) *yaml.Node {
