@@ -36,7 +36,7 @@ func TestCheckAnnotations_UnrelatedFindingsAreNotSearched(t *testing.T) {
 	if err := r.checkAnnotations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > 5*time.Second*raceSlowdown {
 		t.Errorf("took %v", took)
 	}
 }
@@ -50,7 +50,7 @@ func TestCheckAnnotations_GlobalFindingsAreBudgeted(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "budget") {
 		t.Fatalf("want a budget error, got %v", err)
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > 5*time.Second*raceSlowdown {
 		t.Errorf("took %v", took)
 	}
 }

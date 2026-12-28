@@ -7,12 +7,15 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // within fails the test when f takes longer than d. The inputs below take
 // seconds to minutes with quadratic work and milliseconds without.
 func within(t *testing.T, d time.Duration, f func()) {
 	t.Helper()
+	d *= raceSlowdown
 	start := time.Now()
 	f()
 	if took := time.Since(start); took > d {
@@ -104,24 +107,33 @@ func TestSourceColumnMatchesDecoding(t *testing.T) {
 	}
 }
 
-// One conflicting reader of a scalar many maps share drops them all, in
-// linear time.
+// One conflicting reader of a scalar many maps share drops them all; the
+// work counted is linear in the number of maps.
 func TestSharedScalarConflictIsLinear(t *testing.T) {
+	const n = 20000
 	var b strings.Builder
 	b.WriteString("a: {registry: &r docker.io, repository: &n nginx}\n")
-	for i := range 100000 {
+	for i := range n {
 		fmt.Fprintf(&b, "m%d: {registry: *r, repository: *n, tag: \"%d\"}\n", i, i)
 	}
 	b.WriteString("last: {registry: quay.io, repository: *n}\n")
 	src := []byte(b.String())
-	within(t, 5*time.Second, func() {
-		splices, findings, _, err := RewriteValues(t.Context(), src, ".", Options{Mapping: testMapping})
-		if err != nil || len(splices) != 0 {
-			t.Fatalf("%d splices, err %v", len(splices), err)
-		}
-		rep := Resolve(findings, func(string) string { return "" })
-		if len(rep.Rewritten) != 0 || len(rep.Unmapped) != 100002 {
-			t.Errorf("%d rewritten, %d unmapped", len(rep.Rewritten), len(rep.Unmapped))
-		}
-	})
+	var doc yaml.Node
+	if err := yaml.Unmarshal(src, &doc); err != nil {
+		t.Fatal(err)
+	}
+	s := newScanner(t.Context(), src, ".", Options{Mapping: testMapping})
+	s.walk(&doc, "", nil)
+	walked := s.work
+	s.finish()
+	if s.err != nil || len(s.edits) != 0 {
+		t.Fatalf("%d edits, err %v", len(s.edits), s.err)
+	}
+	if finish := s.work - walked; finish > 10*n {
+		t.Errorf("finish took %d work steps for %d maps", finish, n)
+	}
+	rep := Resolve(s.findings, func(string) string { return "" })
+	if len(rep.Rewritten) != 0 || len(rep.Unmapped) != n+2 {
+		t.Errorf("%d rewritten, %d unmapped", len(rep.Rewritten), len(rep.Unmapped))
+	}
 }
