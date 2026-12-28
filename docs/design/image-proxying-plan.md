@@ -572,7 +572,9 @@ Architecture review rework (2026-11-30):
   whose last label is not an ICANN TLD (`golang.org/x/net/publicsuffix`; `kubernetes.default` resolves through
   the pod's search list, `127.1` is an IPv4 shorthand) and the suffixes `.local`, `.internal`, `.svc`, `.lan`,
   `.localdomain`, `.localhost`, `.home.arpa` without `ALLOW_PRIVATE_NETWORKS=true`. A host that is not ASCII LDH
-  is refused even with it: Harbor's `net/http` dials the IDNA ASCII form, so `１０.０.０.１` is `10.0.0.1`. Hosts and allowlist patterns
+  is refused even with it: Harbor's `net/http` dials the IDNA ASCII form, so `１０.０.０.１` is `10.0.0.1`.
+  The Harbor host and the hosts of static targets are refused on any port, since a proxy cache of them would
+  route their references through a private project. Hosts and allowlist patterns
   are lowercased and lose trailing dots before every check, so `localhost.` is refused too. Names are not resolved:
   Harbor resolves them later, so a check here could not hold, and the allowlist stays the control.
 - **Names.** `rewriteChartYAML` is `rewriteDependencies`; `images.Snapshot` is `images.Mapping` (a host to

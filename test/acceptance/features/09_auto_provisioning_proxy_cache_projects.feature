@@ -60,6 +60,15 @@ Feature: 9. Auto-provisioning proxy cache projects
     And the log names "123456789012.dkr.ecr.eu-central-1.amazonaws.com"
     And the log names "example.azurecr.io"
 
+  Scenario: The Harbor host and static mirror targets get no proxy cache
+    Given the proxy runs with Harbor administrator credentials and AUTO_PROVISION_PROXY_CACHE=true AUTO_PROVISION_HOSTS=* IMAGE_MIRRORS=docker.io=mirror.example.com/dockerhub
+    When I fetch the manifest of "charts.example.com/fixtures/own" version "0.1.0"
+    And I wait 2 seconds
+    Then Harbor received no create requests
+    And the annotation "unmapped" contains an entry from "harbor.example.com/team/app:1" with reason "no-mapping"
+    And the log names "harbor.example.com: the Harbor this proxy maps to"
+    And the log names "mirror.example.com: a mirror target"
+
   # The harness runs every proxy with ALLOW_PRIVATE_NETWORKS=true, because its upstreams are local. That
   # setting permits IP addresses and single-label hosts, so their refusal without it is covered by the
   # unit test TestProvisionerRefusesPrivateHosts; here they still need AUTO_PROVISION_HOSTS.

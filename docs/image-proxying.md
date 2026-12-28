@@ -744,8 +744,10 @@ every host). IP addresses and single-label hosts (`10.0.0.1:2375`, `169.254.169.
 names whose last label is not an ICANN top-level domain (`kubernetes.default`, `harbor-core.harbor`, the IPv4
 shorthand `127.1`), and names under `.local`, `.internal`, `.svc`, `.lan`, `.localdomain`, `.localhost` and
 `.home.arpa` are refused unless `ALLOW_PRIVATE_NETWORKS=true`, because any chart can name them and
-Harbor would then connect to internal services. A host that is not plain ASCII letters, digits, hyphens and dots is
-always refused: Harbor connects to its IDNA ASCII form, so `１０.０.０.１:2375` or `127.0.0。1` would reach
+Harbor would then connect to internal services. The host of `HARBOR_URL` and the hosts of `IMAGE_MIRRORS`
+targets are refused on any port: a proxy cache of them would send every reference to them through a private
+project that the cluster pulls without credentials. A host that is not plain ASCII letters, digits, hyphens and
+dots is always refused: Harbor connects to its IDNA ASCII form, so `１０.０.０.１:2375` or `127.0.0。1` would reach
 `10.0.0.1:2375` and `127.0.0.1`. A trailing dot does not get around these checks: `localhost.` and
 `metadata.google.internal.` are refused like the names without it, and a host and its pattern match with or
 without one. The proxy does not resolve host names: Harbor does, later, so a

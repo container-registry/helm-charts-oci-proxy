@@ -257,3 +257,23 @@ func BenchmarkProvisionerDueFull(b *testing.B) {
 		p.due(fmt.Sprintf("n%d.example.com", i))
 	}
 }
+
+// A proxy cache of the Harbor itself, or of a static mirror target, would
+// route every reference to it through a private project the cluster pulls
+// anonymously.
+func TestProvisionerRefusesHarborAndTargetHosts(t *testing.T) {
+	f, c := newFake(t)
+	lg := &lineLog{}
+	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"*"}, AllowPrivate: true, Targets: []string{"Mirror.Example.com:5000"}}, lg)
+	harborName, _, _ := strings.Cut(c.Host(), ":")
+	p.Provision(unmappedHosts(c.Host(), harborName, "mirror.example.com", "MIRROR.example.com.:443"))
+	time.Sleep(200 * time.Millisecond)
+	if got := posts(f); len(got) != 0 {
+		t.Errorf("created %v", got)
+	}
+	for _, want := range []string{c.Host() + ": the Harbor", "mirror.example.com: a mirror target"} {
+		if !strings.Contains(lg.String(), want) {
+			t.Errorf("log does not contain %q:\n%s", want, lg.String())
+		}
+	}
+}

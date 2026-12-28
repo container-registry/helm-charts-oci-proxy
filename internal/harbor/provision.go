@@ -91,6 +91,9 @@ type ProvisionConfig struct {
 	// outside an ICANN top-level domain, which are refused by default because
 	// a chart could make Harbor connect to internal services.
 	AllowPrivate bool
+	// Targets are the hosts static mappings point at, such as the host of an
+	// IMAGE_MIRRORS target. They and the Harbor host get no proxy cache.
+	Targets []string
 }
 
 // refusal says why a host gets no proxy cache, or "".
@@ -162,6 +165,9 @@ type Provisioner struct {
 	cfg   ProvisionConfig
 	log   Logger
 	queue chan string
+	// own maps the host names of Harbor and of static targets to the
+	// reason they get no proxy cache.
+	own map[string]string
 
 	mu sync.Mutex
 	// attempts holds the last attempt per host, oldest first in order, so
@@ -178,7 +184,17 @@ type attempt struct {
 // NewProvisioner starts the workers, which stop with ctx. src, when set, is
 // read again after a project was created.
 func NewProvisioner(ctx context.Context, c *Client, src *Source, cfg ProvisionConfig, log Logger) *Provisioner {
-	p := &Provisioner{c: c, src: src, cfg: cfg, log: log, queue: make(chan string, provisionQueue), attempts: map[string]*dlist.Element{}}
+	p := &Provisioner{c: c, src: src, cfg: cfg, log: log, queue: make(chan string, provisionQueue), attempts: map[string]*dlist.Element{},
+		own: map[string]string{}}
+	// Any port: another port of these hosts is still not an upstream.
+	for _, t := range cfg.Targets {
+		name, _ := normalizeHost(t)
+		p.own[name] = "a mirror target; a proxy cache of it would route its images through a private project"
+	}
+	if c != nil {
+		name, _ := normalizeHost(c.Host())
+		p.own[name] = "the Harbor this proxy maps to; a proxy cache of it would route its images through a private project"
+	}
 	for range provisionWorkers {
 		go p.work(ctx)
 	}
@@ -199,7 +215,7 @@ func (p *Provisioner) Provision(unmapped []images.Unmapped) {
 			continue
 		}
 		seen[u.Host] = true
-		if reason := p.cfg.refusal(u.Host); reason != "" {
+		if reason := p.refusal(u.Host); reason != "" {
 			refused = append(refused, u.Host+": "+reason)
 			continue
 		}
@@ -220,6 +236,14 @@ func (p *Provisioner) Provision(unmapped []images.Unmapped) {
 		refused, more = refused[:maxLoggedRefusals], fmt.Sprintf("; and %d more", n)
 	}
 	p.log.Printf("not creating a Harbor proxy cache for %s%s", strings.Join(refused, "; "), more)
+}
+
+func (p *Provisioner) refusal(host string) string {
+	name, _ := normalizeHost(host)
+	if r, ok := p.own[name]; ok {
+		return r
+	}
+	return p.cfg.refusal(host)
 }
 
 // due records an attempt for host unless one was made within retryAfter.
