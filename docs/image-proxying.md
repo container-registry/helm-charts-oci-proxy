@@ -209,6 +209,52 @@ Step 3 prints:
   diff up/cert-manager/values.yaml rw/cert-manager/values.yaml | grep -c '^>'   # 5
   ```
 
+### Repository prefixes
+
+A key of `IMAGE_MIRRORS` can carry a repository path after the host. The rule then applies to the repositories below
+that path, and its target replaces host and path together. The target `-` excludes a host or prefix from rewriting:
+
+```bash
+IMAGE_MIRRORS=docker.io=harbor.example.com/dockerhub-proxy,docker.io/bitnami=harbor.example.com/dockerhub-proxy/bitnamilegacy,quay.io/internal=-
+```
+
+| Reference | Becomes |
+|---|---|
+| `docker.io/grafana/grafana:11` | `harbor.example.com/dockerhub-proxy/grafana/grafana:11` |
+| `docker.io/bitnami/redis:7` | `harbor.example.com/dockerhub-proxy/bitnamilegacy/redis:7` |
+| `docker.io/bitnamiold/redis:7` | `harbor.example.com/dockerhub-proxy/bitnamiold/redis:7` |
+| `quay.io/internal/tool:1` | unchanged, listed in `unmapped` with reason `excluded` |
+| `quay.io/other/tool:1` | unchanged with reason `no-mapping`, or as Harbor discovery maps `quay.io` |
+
+- The longest matching prefix wins, whatever the order of the entries and also over a host that Harbor discovery
+  maps. Only whole path segments match: `docker.io/bitnami` does not apply to `docker.io/bitnamiold`.
+- A prefix can name one repository: `docker.io/bitnami/redis=harbor.example.com/dockerhub-proxy/valkey/valkey`. The
+  target then needs a path. Tags and digests are kept, so the target has to hold the same ones.
+- An official Docker Hub image is matched as `docker.io/library/<name>`. `docker.io/nginx` is the namespace `nginx`,
+  not the image `nginx`.
+- The `images` annotations and `Images.lock` follow the same rules.
+
+Charts often write registry and repository in two keys. When a prefix reaches into the repository, both change: the
+repository key gets as many trailing segments of the target as the prefix covers there, the registry key the rest.
+With the rules above, `registry: docker.io` and `repository: bitnami/redis` become
+`registry: harbor.example.com/dockerhub-proxy` and `repository: bitnamilegacy/redis`. Overriding only one of the two
+keys at install time (`--set image.registry=...`) then combines it with the rewritten other one.
+
+A rule is not applied where the proxy cannot tell which images it hits, or where another value would be combined with
+half of it. The reference then stays as published and is listed in `unmapped`:
+
+| Case | Reason |
+|---|---|
+| a registry-only key such as `global.imageRegistry: docker.io` while longer `docker.io/...` rules exist | `prefix-rule` |
+| the chart, or a parent's `global`, has a chart-wide registry, and the rule changes the repository key | `prefix-rule` |
+| a parent chart overrides only the registry or only the repository of a subchart's image, and rules exist below the registry | `prefix-rule` |
+| the prefix is a whole repository and the target has no path | `prefix-rule` |
+| two images share a key through a YAML anchor and need different values in it | `excluded` | an `IMAGE_MIRRORS` entry with the target `-` covers it ([Repository prefixes](#repository-prefixes)) |
+| `prefix-rule` | a repository prefix of `IMAGE_MIRRORS` may apply, but the rewrite could send images elsewhere ([Repository prefixes](#repository-prefixes)) |
+| `shared-value` |
+
+Without prefixes and exclusions in `IMAGE_MIRRORS` nothing of this section applies.
+
 ### Misconfiguration is rejected at start
 
 `REWRITE_IMAGES=true` needs at least one mapping source (`IMAGE_MIRRORS` or `HARBOR_URL`). Without one the proxy
@@ -219,8 +265,8 @@ docker run --rm -e REWRITE_IMAGES=true 8gears.container-registry.com/library/hel
 echo $?   # non-zero; the log names REWRITE_IMAGES
 ```
 
-The same holds for an `IMAGE_MIRRORS` key that is not a bare host (`https://quay.io=...`, `quay.io/jetstack=...`)
-or a target that is not `host[:port][/path]` with a host name or IPv4 address (a bracketed IPv6 host is refused).
+The same holds for an `IMAGE_MIRRORS` key that is not a host with an optional repository prefix (`https://quay.io=...`,
+`quay.io/Jetstack=...`) or a target that is neither `-` nor `host[:port][/path]` with a host name or IPv4 address (a bracketed IPv6 host is refused).
 A key host and a target host must have a dot or a port, or be `localhost`: a reference that starts with a single-label
 host such as `mirror/cache/app` is a Docker Hub repository, so such a target pulls from Docker Hub and such a key never
 matches. `HARBOR_URL` follows the target rule: a bracketed IPv6 host is refused, and so is a single-label host without
@@ -241,7 +287,7 @@ The proxy lists all Harbor projects, keeps the proxy cache projects (projects wi
 maps the host of each project's endpoint URL to `<HARBOR_URL host>/<project name>`. A project `quay-proxy` whose
 endpoint is `https://quay.io` yields `quay.io -> harbor.example.com/quay-proxy`. The list is cached for
 `IMAGE_MAPPING_TTL` seconds (default `300`). If `IMAGE_MIRRORS` names the same upstream host, the static entry
-wins.
+wins; its longer prefixes apply on top of the discovered host, and `quay.io=-` turns a discovered host off.
 
 ### Steps
 
@@ -360,6 +406,8 @@ Reasons in `unmapped`:
 | `nested-archive` | `from` is a `charts/*.tgz` archive inside the chart; it is passed through unchanged |
 | `images-annotation` | the chart's `images` annotation could not be rewritten to match its rewritten `values.yaml` (chapter 5), so none of the chart's images was rewritten |
 | `docker-hub-registry-only` | `from` is the value of a registry-only key that names Docker Hub without a namespace, and `docker.io` is mapped; see [Supported layouts](#supported-layouts) |
+| `excluded` | an `IMAGE_MIRRORS` entry with the target `-` covers it ([Repository prefixes](#repository-prefixes)) |
+| `prefix-rule` | a repository prefix of `IMAGE_MIRRORS` may apply, but the rewrite could send images elsewhere ([Repository prefixes](#repository-prefixes)) |
 | `shared-value` | the registry or repository is a YAML anchor that another image map reads and needs rewritten differently or not at all ([Rules](#rules-that-hold-for-every-chart)) |
 | `ambiguous-image-keys` | the map has `registry`, `repository` and `image` strings, or `repository` and an `image` with a host; `from` joins them without tag |
 
@@ -423,7 +471,7 @@ carries the `unmapped` annotation.
 
 ### Verify
 
-- Every `to` value equals its `from` value with the mapped registry host replaced by the target; the remainder
+- Every `to` value equals its `from` value with the mapped registry host, or the prefix of a prefix rule, replaced by the target; the remainder
   of the string is identical.
 - Every image `helm template` renders from a `rewritten` entry without `tagAssumed` equals that entry's `to`, unless
   its template composes the tag (adds a suffix such as `-distroless`). With `tagAssumed` compare the repository; the
@@ -1037,7 +1085,7 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | Variable | Default | Meaning |
 |---|---|---|
 | `REWRITE_IMAGES` | `false` | Enable discovery and rewriting. Requires `IMAGE_MIRRORS` or `HARBOR_URL`. The settings below are validated at start but take effect only with `REWRITE_IMAGES=true`, so it switches image rewriting, pre-warming and auto-provisioning off together. |
-| `IMAGE_MIRRORS` | empty | Static mapping, comma-separated `<registry host>=<target>`, for example `docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy`. Keys are bare hosts; targets are `host[:port][/path]`. Wins over Harbor for the same host. |
+| `IMAGE_MIRRORS` | empty | Static mapping, comma-separated `<registry host>[/<repository prefix>]=<target>`, with the target `-` for "do not rewrite", for example `docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy`. Keys are hosts, optionally with a repository prefix, and the longest match wins ([chapter 2](#repository-prefixes)); targets are `host[:port][/path]`. Wins over Harbor for the same host. |
 | `HARBOR_URL` | empty | Enables Harbor discovery: `https://host[:port]` (or `http://`, which sends the credentials unencrypted), no path. The target host is the host of this URL. Pre-warm requests to targets on this host use the Harbor credentials. Requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`. |
 | `HARBOR_USERNAME` / `HARBOR_PASSWORD` | empty | System robot with `project:list` and `registry:list`; a Harbor administrator for auto-provisioning. |
 | `REWRITE_IMPLICIT_REGISTRY` | `true` | Rewrite references without a registry as `docker.io` (chapter 7). `false` lists them as `unmapped` with reason `implicit-registry-disabled` instead. |

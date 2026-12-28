@@ -135,7 +135,7 @@ func chartImages(rendered []byte, annotations map[string]string, m *mirrors) *Ch
 	if m == nil {
 		m = &mirrors{}
 	}
-	ci := &ChartImages{RewriteInfo: hasRewriteInfo(annotations), ExpectRewrite: len(m.sources) > 0}
+	ci := &ChartImages{RewriteInfo: hasRewriteInfo(annotations), ExpectRewrite: m.mapping.Len() > 0}
 	var errs []string
 	decode := func(key string, v any) {
 		if raw := annotations[key]; raw != "" {

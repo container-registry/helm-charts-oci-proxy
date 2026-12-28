@@ -640,7 +640,6 @@ func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml
 			hostText, path, hostNode = "", repoPart, nil
 		}
 	}
-	f.HostLen = len(hostText)
 	f.Host = DockerHub
 	if hostText != "" {
 		f.Host = CanonicalHost(hostText)
@@ -653,34 +652,33 @@ func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml
 		s.findings = append(s.findings, f)
 		return true
 	}
-	t, ok := s.opt.Mapping.Lookup(f.Host)
-	if !ok {
+	ref := splitReference{host: hostText, path: path, library: f.Host == DockerHub && singleSegment(path)}
+	if hostNode == regNode && hostNode != nil || namespace {
+		ref.registry = regNode
+	}
+	ref.name = nameNode
+	t, prefix, ok := s.opt.Mapping.Find(f.Host, ref.fullPath())
+	switch {
+	case !ok:
 		f.Reason = ReasonNoMapping
+	case t == "":
+		f.Reason = ReasonExcluded
+	}
+	if f.Reason != "" {
 		s.findings = append(s.findings, f)
 		return true
 	}
-	lib := f.Host == DockerHub && singleSegment(path)
-	var edits []edit
-	switch {
-	case namespace:
-		edits = append(edits, edit{node: regNode, repl: t + "/"})
-	case hostNode == regNode && hostNode != nil:
-		edits = append(edits, edit{node: regNode, k: len(hostText), repl: t})
-		if lib {
-			edits = append(edits, edit{node: nameNode, repl: "library/"})
-		}
-	case hostNode == nameNode:
-		repl := t
-		if lib {
-			repl += "/library"
-		}
-		edits = append(edits, edit{node: nameNode, k: len(hostText), repl: repl})
-	default:
-		repl := t + "/"
-		if lib {
-			repl += "library/"
-		}
-		edits = append(edits, edit{node: nameNode, repl: repl})
+	edits, ok := ref.edits(t, prefix)
+	if !ok {
+		f.Reason = ReasonPrefixRule
+		s.findings = append(s.findings, f)
+		return true
+	}
+	lib := ref.library && prefix == ""
+	f.PrefixLen = ref.replaced(prefix)
+	if ref.registry != nil {
+		f.Coupled = s.opt.Mapping.below(f.Host, ref.registryPath())
+		f.Split = prefix != "" && slices.ContainsFunc(edits, func(e edit) bool { return e.node == nameNode })
 	}
 	for i := range edits {
 		ok, err := s.text.locate(&edits[i])
@@ -730,11 +728,18 @@ func (s *scanner) finish() {
 	}
 	for i := range s.readers {
 		r := &s.readers[i]
-		if !r.implicit || r.finding < 0 {
+		if r.finding < 0 || !r.implicit && !s.findings[r.finding].Coupled {
 			continue
 		}
 		f := &s.findings[r.finding]
 		composed := slices.ContainsFunc(f.Paths, func(p string) bool { return s.opt.Composed[ComposedKey(s.dir, p)] })
+		if f.Coupled {
+			if composed || f.Split && s.chartRegistry {
+				r.edits = nil
+				f.Reason, f.Target, f.Library = ReasonPrefixRule, "", false
+			}
+			continue
+		}
 		if !s.chartRegistry && !composed {
 			f.Implied = true
 			continue
@@ -890,11 +895,15 @@ func (s *scanner) registryOnly(n *yaml.Node) bool {
 		return false
 	}
 	s.chartRegistry = true
-	f := Finding{Dir: s.dir, Base: v.Value, HostLen: len(h), Host: CanonicalHost(h), Partial: true}
-	t, ok := s.opt.Mapping.Lookup(f.Host)
+	f := Finding{Dir: s.dir, Base: v.Value, PrefixLen: len(h), Host: CanonicalHost(h), Partial: true}
+	t, prefix, ok := s.opt.Mapping.Find(f.Host, rest)
 	switch {
+	case s.opt.Mapping.below(f.Host, rest):
+		f.Reason = ReasonPrefixRule
 	case !ok:
 		f.Reason = ReasonNoMapping
+	case t == "":
+		f.Reason = ReasonExcluded
 	case f.Host == DockerHub && rest == "":
 		f.Reason = ReasonDockerHubRegistry
 	}
@@ -911,7 +920,10 @@ func (s *scanner) registryOnly(n *yaml.Node) bool {
 		s.findings = append(s.findings, f)
 		return true
 	}
-	e := edit{node: v, k: len(h), repl: t}
+	if prefix != "" {
+		f.PrefixLen += 1 + len(prefix)
+	}
+	e := edit{node: v, k: f.PrefixLen, repl: t}
 	ok, err := s.text.locate(&e)
 	if err != nil {
 		s.err = err

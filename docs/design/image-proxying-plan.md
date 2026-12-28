@@ -500,6 +500,22 @@ Decision 21 changed it.
     from the source; the current client has not been observed against a running Harbor, and whether its GETs count for
     `nDaysSinceLastPull` retention is still open (see "Risks").
 
+26. **`IMAGE_MIRRORS` keys may carry a repository prefix, and `-` excludes.** The longest prefix wins on whole segments,
+    also over a host from Harbor. `-` was no valid target before and an empty target stays an error, because it is what
+    an unset variable leaves behind. Official images match as `library/<name>`; reading `docker.io/nginx` as the image
+    would make it ambiguous with the namespace.
+    *Split keys.* The prefix is replaced in both keys: as many trailing target segments as the prefix covers in the
+    repository key go there, the rest into the registry key. `docker.io/bitnami` to `<hub>/bitnamilegacy` thus leaves the
+    registry key at `<hub>`, the value the host rule gives it, so an anchor shared with other images still agrees.
+    *What cannot be seen is left alone*, reason `prefix-rule`: a registry-only key whose value has longer rules below it;
+    a split rewrite when the file, or a parent's `global`, has a chart-wide registry that may replace the registry key;
+    a map with rules below its registry of which a parent overrides one key but not the other. The last is found with
+    the index of decision 20 and a second preparation. Falling back to the host rule was rejected: it would send an
+    image past the exclusion or replacement the operator asked for. The `images` annotation is mapped per reference and
+    compared as before; where values were left and the annotation was not, the chart is served with its images unchanged.
+    131 local charts give the same bytes and report as before with host-only rules. With `docker.io/bitnami` and
+    `quay.io/prometheus` rules, 133 of 666 rewritten entries follow a prefix, and one chart (2 versions) has partial overrides.
+
 ## Memory check (2026-12-20)
 
 `hack/replay` is the load rig of the blob-store OOM analysis (`hack/README.md`): it replays registry requests from an

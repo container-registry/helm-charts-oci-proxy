@@ -29,6 +29,13 @@ const (
 	// ReasonAmbiguous marks a map with registry, repository and image
 	// strings, whose templates may compose them in more than one way.
 	ReasonAmbiguous = "ambiguous-image-keys"
+	// ReasonExcluded marks a reference under a prefix the operator excluded.
+	ReasonExcluded = "excluded"
+	// ReasonPrefixRule marks a reference a repository prefix rule may apply
+	// to where the rewrite could send images elsewhere: a registry-only key
+	// that does not show the repository, or a registry or repository key
+	// that another part of the chart overrides alone.
+	ReasonPrefixRule = "prefix-rule"
 )
 
 // Finding is one image reference found in a chart, rewritten or not. Its
@@ -48,12 +55,14 @@ type Finding struct {
 	// tag is a guess: a template may add a "v" (metrics-server) or use another
 	// default altogether (kubectl images).
 	NeedsAppVersion bool
-	// HostLen is the length of the registry host at the start of Base; 0 for
-	// an implicit docker.io reference.
-	HostLen int
+	// PrefixLen is the length of the start of Base that Target replaces: the
+	// registry host, with the path of a prefix rule; 0 for an implicit
+	// docker.io reference without one.
+	PrefixLen int
 	// Target is set when the reference was rewritten.
 	Target string
-	// Library marks a Docker Hub repository without namespace.
+	// Library marks a Docker Hub repository without namespace, which gets
+	// "library/" in front of it.
 	Library bool
 	// Reason is set when the reference was not rewritten.
 	Reason string
@@ -72,6 +81,12 @@ type Finding struct {
 	At []string
 	// Implied marks a reference rewritten with an implied docker.io.
 	Implied bool
+	// Coupled marks a rewritten map whose registry key alone does not decide
+	// the target, because prefix rules exist below it; Split one whose
+	// repository key got a part of the target. Neither may be applied when
+	// another chart overrides only one of the keys, a split one not even when
+	// a chart-wide registry may replace the registry key.
+	Coupled, Split bool
 }
 
 // Repositories returns the reference without tag and digest as written and,
@@ -81,9 +96,9 @@ func (f Finding) Repositories() (from, to string) {
 		return f.Base, ""
 	}
 	rest := f.Base
-	if f.HostLen > 0 {
+	if f.PrefixLen > 0 {
 		// A registry-only finding is the host alone.
-		rest = strings.TrimPrefix(f.Base[f.HostLen:], "/")
+		rest = strings.TrimPrefix(f.Base[f.PrefixLen:], "/")
 	}
 	if f.Library {
 		rest = "library/" + rest
