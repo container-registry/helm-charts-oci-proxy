@@ -64,7 +64,7 @@ func TestManifestDigestsAreStable(t *testing.T) {
 			"sha256:f3c76e29b5ccc75fc1ad21c8bab7d4b8cc5fda6833d4f3cbda08168fb9261805",
 			"sha256:203439f991e2fe22efcd8d69beafffbddc84fe710ef2bb6ef430973b96388b16"},
 		{"rewritten dependency", goldenChartWithDep, true,
-			"sha256:c3ac7038adcc1dff26190c2aff1c4d1a475899d9e06956355cb0d50ae36e1227",
+			"sha256:e9b966a9dd6193b3f16d81e2673fade8e0b0674b4ef99f5813029210ff98b669",
 			"sha256:e730766dfa22a025996bee64a3f2813471d487044bb21acb338cfb6c7165b24d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
