@@ -14,11 +14,17 @@ import (
 // DockerHub is the canonical key of Docker Hub in a mapping.
 const DockerHub = "docker.io"
 
-// CanonicalHost lowercases a registry host and folds the names Docker Hub is
+// CanonicalHost lowercases a registry host, drops the trailing dots of a
+// fully qualified name, also before a port, and folds the names Docker Hub is
 // known by into docker.io. hub.docker.com is the URL a Harbor docker-hub
 // endpoint carries.
 func CanonicalHost(host string) string {
 	h := strings.ToLower(host)
+	if name, port, ok := strings.Cut(h, ":"); ok {
+		h = strings.TrimRight(name, ".") + ":" + port
+	} else {
+		h = strings.TrimRight(h, ".")
+	}
 	switch h {
 	case "index.docker.io", "registry-1.docker.io", "hub.docker.com":
 		return DockerHub

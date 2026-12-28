@@ -57,7 +57,7 @@ When `REWRITE_IMAGES=true`, every chart version the proxy prepares goes through 
    `harbor.example.com/quay-proxy`. Its host is a name or an IPv4 address; a bracketed IPv6 address such as
    `[fd00::1]:5000` is refused, because spliced into `values.yaml` it would start a YAML flow sequence. The mapping comes from `IMAGE_MIRRORS` (static), from Harbor discovery, or
    both. Docker Hub is always keyed as `docker.io`; `index.docker.io`, `registry-1.docker.io` and `hub.docker.com` fold
-   into it.
+   into it. Hosts are compared lowercased and without trailing dots, so `QUAY.IO./x` uses the `quay.io` entry.
 3. **Rewrite.** For every mapped reference the proxy replaces only the registry part of the original text, in
    place. The repository path, tag and digest stay unchanged, and comments, blank lines and formatting of
    `values.yaml` stay as they were. An `images` annotation in `Chart.yaml` is rewritten with the same mapping. The
