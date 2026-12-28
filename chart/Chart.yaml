@@ -9,6 +9,8 @@ home: https://github.com/container-registry/helm-charts-oci-proxy
 # Not next to version: the appVersion bot PR and the chart release PR would edit adjacent lines and conflict.
 appVersion: "v2.1.0"
 icon: https://avatars.githubusercontent.com/u/46576199?s=200&v=4
+# The preStop sleep action is on by default since Kubernetes 1.30.
+kubeVersion: ">=1.30.0-0"
 keywords:
   - Helm Proxy
   - OCI Proxy
