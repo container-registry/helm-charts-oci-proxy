@@ -755,7 +755,8 @@ logged with the reason and stays unmapped.
 For an allowed upstream host without a mapping, the proxy creates:
 
 - a registry endpoint named `auto-<host>`, of type `docker-hub` for `docker.io`, `github-ghcr` for `ghcr.io`,
-  `google-gcr` for `gcr.io`, and `docker-registry` for every other host;
+  and `docker-registry` for every other host, `gcr.io` included (Harbor's `google-gcr` type needs a service
+  account key and is refused as unhealthy without one);
 - a private proxy cache project named `proxy-<host>` on that endpoint, with `max_upstream_conn` set to `-1`
   (unlimited).
 

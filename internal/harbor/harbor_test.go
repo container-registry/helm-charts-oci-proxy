@@ -63,6 +63,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2.0/projects" {
 			name = fmt.Sprint(body["project_name"])
 		}
+		// Harbor's googlegcr adapter reports Unhealthy without a credential,
+		// and creating an unhealthy endpoint fails.
+		if r.URL.Path == "/api/v2.0/registries" && body["type"] == "google-gcr" && body["credential"] == nil {
+			http.Error(w, "the registry is unhealthy", http.StatusBadRequest)
+			return
+		}
 		for _, it := range *items {
 			if it["name"] == name {
 				http.Error(w, "exists", http.StatusConflict)
@@ -259,7 +265,7 @@ func TestEnsureProxyCacheIdempotent(t *testing.T) {
 		md["public"] != "false" || md["max_upstream_conn"] != "-1" {
 		t.Errorf("project %v", p)
 	}
-	for host, typ := range map[string]string{"docker.io": "docker-hub", "ghcr.io": "github-ghcr", "gcr.io": "google-gcr", "quay.io": "docker-registry"} {
+	for host, typ := range map[string]string{"docker.io": "docker-hub", "ghcr.io": "github-ghcr", "gcr.io": "docker-registry", "quay.io": "docker-registry"} {
 		if got, _ := endpoint(host); got != typ {
 			t.Errorf("%s: type %s, want %s", host, got, typ)
 		}
@@ -325,5 +331,17 @@ func TestParseURL(t *testing.T) {
 		if _, err := ParseURL(secret); err == nil || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("error for %s leaks the secret: %v", secret, err)
 		}
+	}
+}
+
+// Harbor's google-gcr type needs a service account key; anonymous gcr.io is
+// an ordinary registry, like eu.gcr.io.
+func TestEnsureProxyCacheGCR(t *testing.T) {
+	f, c := newFake(t)
+	if err := c.EnsureProxyCache(t.Context(), "gcr.io"); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.registries[0]; r["type"] != "docker-registry" || r["url"] != "https://gcr.io" {
+		t.Errorf("registry %v", r)
 	}
 }

@@ -241,7 +241,8 @@ architecture-reviewer agent before the next.
    last good snapshot, else static only, never fail the chart). Counter `harbor_mapping_errors`.
 6. **Pre-warm**: async pool, dedup, queue bound, logs and counters; never blocks serving.
 7. **Auto-provision (opt-in)**: registry type table from the ADR (`docker-hub`, `github-ghcr`,
-   `google-gcr`, else `docker-registry`), skip ECR/ACR with a logged reason, names `auto-<host>` /
+   else `docker-registry`; amended: `gcr.io` is `docker-registry` too, since Harbor's `google-gcr` endpoint is
+   unhealthy without a service account key and cannot be created), skip ECR/ACR with a logged reason, names `auto-<host>` /
    `proxy-<host>`, `max_upstream_conn: -1`, idempotent on 409.
 8. **Docs**: user guide (`docs/image-proxying.md`), README section, CHANGELOG via release-please.
 

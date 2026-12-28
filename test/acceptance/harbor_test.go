@@ -31,12 +31,18 @@ type hProject struct {
 }
 
 type hRegistry struct {
-	ID       int    `json:"id"`
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	URL      string `json:"url"`
-	Insecure bool   `json:"insecure"`
-	Status   string `json:"status"`
+	ID         int             `json:"id"`
+	Name       string          `json:"name"`
+	Type       string          `json:"type"`
+	URL        string          `json:"url"`
+	Insecure   bool            `json:"insecure"`
+	Status     string          `json:"status"`
+	Credential *hRegCredential `json:"credential,omitempty"`
+}
+
+type hRegCredential struct {
+	AccessKey    string `json:"access_key"`
+	AccessSecret string `json:"access_secret"`
 }
 
 type hUser struct {
@@ -353,6 +359,12 @@ func (h *fakeHarbor) createRegistry(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.creates = append(h.creates, "POST /api/v2.0/registries "+string(body))
+	// Harbor health-checks an endpoint before creating it; its googlegcr
+	// adapter is unhealthy without a credential.
+	if req.Type == "google-gcr" && (req.Credential == nil || req.Credential.AccessKey == "" || req.Credential.AccessSecret == "") {
+		harborError(w, http.StatusBadRequest, "BAD_REQUEST", "the registry is unhealthy")
+		return
+	}
 	for _, reg := range h.registries {
 		if reg.Name == req.Name {
 			harborError(w, http.StatusConflict, "CONFLICT", "registry "+req.Name+" already exists")

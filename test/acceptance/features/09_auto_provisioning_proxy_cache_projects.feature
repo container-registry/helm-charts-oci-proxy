@@ -47,7 +47,7 @@ Feature: 9. Auto-provisioning proxy cache projects
       | endpoint                       | type            | project                         |
       | auto-docker-io                 | docker-hub      | proxy-docker-io                 |
       | auto-ghcr-io                   | github-ghcr     | proxy-ghcr-io                   |
-      | auto-gcr-io                    | google-gcr      | proxy-gcr-io                    |
+      | auto-gcr-io                    | docker-registry | proxy-gcr-io                    |
       | auto-registry-example-com-5000 | docker-registry | proxy-registry-example-com-5000 |
 
   Scenario: Amazon ECR and Azure Container Registry hosts are skipped with a log line

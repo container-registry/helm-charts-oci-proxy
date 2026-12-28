@@ -211,9 +211,9 @@ func endpoint(host string) (typ, rawURL string) {
 		return "docker-hub", "https://hub.docker.com"
 	case "ghcr.io":
 		return "github-ghcr", "https://ghcr.io"
-	case "gcr.io":
-		return "google-gcr", "https://gcr.io"
 	}
+	// gcr.io gets docker-registry too: Harbor's google-gcr endpoint reports
+	// unhealthy without a service account key, and creating it fails.
 	return "docker-registry", "https://" + host
 }
 
