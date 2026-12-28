@@ -489,9 +489,6 @@ type harborAPI struct {
 	adminUser, adminPass string
 	robotUser, robotPass string
 	client               *http.Client
-	// preexisting holds the project and registry names a real Harbor had
-	// before the scenario, so tearDown removes only what the scenario made.
-	preexisting map[string]bool
 }
 
 func realHarborFromEnv(client *http.Client) (*harborAPI, error) {
@@ -506,6 +503,9 @@ func realHarborFromEnv(client *http.Client) (*harborAPI, error) {
 	if a.base == "" || a.adminUser == "" || a.adminPass == "" || a.robotUser == "" || a.robotPass == "" {
 		return nil, fmt.Errorf("@harbor scenarios need ACCEPTANCE_HARBOR_URL, ACCEPTANCE_HARBOR_ADMIN_USERNAME, " +
 			"ACCEPTANCE_HARBOR_ADMIN_PASSWORD, ACCEPTANCE_HARBOR_ROBOT_NAME and ACCEPTANCE_HARBOR_ROBOT_SECRET")
+	}
+	if !strings.HasPrefix(a.base, "https://") {
+		return nil, fmt.Errorf("ACCEPTANCE_HARBOR_URL is %q, want https://: only HTTPS goes through sharedHarbor", a.base)
 	}
 	return a, nil
 }
@@ -657,31 +657,26 @@ func (a *harborAPI) names() (map[string]bool, error) {
 
 // cleanUp deletes the projects, with their repositories, and then the
 // registry endpoints a scenario created on a real Harbor.
-func (a *harborAPI) cleanUp() error {
-	now, err := a.names()
-	if err != nil {
-		return err
-	}
+func (a *harborAPI) cleanUp(created []string) error {
 	var errs []error
-	for _, kind := range []string{"projects", "registries"} {
-		for key := range now {
-			name, ok := strings.CutPrefix(key, kind+"/")
-			if !ok || a.preexisting[key] {
-				continue
-			}
-			if kind == "projects" {
-				// Proxy cache fills still running re-create repositories after
-				// they are deleted, which makes the project delete fail.
-				errs = append(errs, within(5*time.Minute, func() error { return a.deleteProjectWithRepos(name) }))
-				continue
-			}
-			reg, err := a.findByName("registries", name)
-			if err != nil || reg == nil {
-				errs = append(errs, err)
-				continue
-			}
-			errs = append(errs, a.deleteOK(fmt.Sprintf("/api/v2.0/registries/%v", reg["id"])))
+	for _, key := range created {
+		if name, ok := strings.CutPrefix(key, "projects/"); ok {
+			// Proxy cache fills still running re-create repositories after
+			// they are deleted, which makes the project delete fail.
+			errs = append(errs, within(5*time.Minute, func() error { return a.deleteProjectWithRepos(name) }))
 		}
+	}
+	for _, key := range created {
+		name, ok := strings.CutPrefix(key, "registries/")
+		if !ok {
+			continue
+		}
+		reg, err := a.findByName("registries", name)
+		if err != nil || reg == nil {
+			errs = append(errs, err)
+			continue
+		}
+		errs = append(errs, a.deleteOK(fmt.Sprintf("/api/v2.0/registries/%v", reg["id"])))
 	}
 	return errors.Join(errs...)
 }

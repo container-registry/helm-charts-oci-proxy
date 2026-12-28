@@ -101,7 +101,7 @@ func TestParseMirrors(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"https://quay.io=harbor.example.com/quay-proxy",
-		"quay.io/jetstack=harbor.example.com/quay-proxy",
+		"quay.io/Jetstack=harbor.example.com/quay-proxy",
 		"quay.io=https://harbor.example.com/quay-proxy",
 		"quay.io=harbor.example.com:99999/quay-proxy",
 		"quay.io=harbor.example.com:/quay-proxy",

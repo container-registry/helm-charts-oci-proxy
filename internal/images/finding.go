@@ -29,6 +29,23 @@ const (
 	// ReasonAmbiguous marks a map with registry, repository and image
 	// strings, whose templates may compose them in more than one way.
 	ReasonAmbiguous = "ambiguous-image-keys"
+	// ReasonExcluded marks a reference under a prefix the operator excluded.
+	ReasonExcluded = "excluded"
+	// ReasonPrefixRule marks a reference a repository prefix rule may apply
+	// to where the rewrite could send images elsewhere: a registry-only key
+	// that does not show the repository, or a registry or repository key
+	// that another part of the chart overrides alone.
+	ReasonPrefixRule = "prefix-rule"
+)
+
+// Component is the state of the component an image belongs to.
+type Component int
+
+const (
+	// ComponentUnknown is an image found outside values.yaml.
+	ComponentUnknown Component = iota
+	ComponentEnabled
+	ComponentDisabled
 )
 
 // Finding is one image reference found in a chart, rewritten or not. Its
@@ -48,12 +65,14 @@ type Finding struct {
 	// tag is a guess: a template may add a "v" (metrics-server) or use another
 	// default altogether (kubectl images).
 	NeedsAppVersion bool
-	// HostLen is the length of the registry host at the start of Base; 0 for
-	// an implicit docker.io reference.
-	HostLen int
+	// PrefixLen is the length of the start of Base that Target replaces: the
+	// registry host, with the path of a prefix rule; 0 for an implicit
+	// docker.io reference without one.
+	PrefixLen int
 	// Target is set when the reference was rewritten.
 	Target string
-	// Library marks a Docker Hub repository without namespace.
+	// Library marks a Docker Hub repository without namespace, which gets
+	// "library/" in front of it.
 	Library bool
 	// Reason is set when the reference was not rewritten.
 	Reason string
@@ -70,8 +89,17 @@ type Finding struct {
 	// the image, also inside sequences, such as sidecars[0].image. Empty for a
 	// finding outside values.yaml.
 	At []string
+	// Component tells whether values.yaml has the image under a map that is
+	// switched off.
+	Component Component
 	// Implied marks a reference rewritten with an implied docker.io.
 	Implied bool
+	// Coupled marks a rewritten map whose registry key alone does not decide
+	// the target, because prefix rules exist below it; Split one whose
+	// repository key got a part of the target. Neither may be applied when
+	// another chart overrides only one of the keys, a split one not even when
+	// a chart-wide registry may replace the registry key.
+	Coupled, Split bool
 }
 
 // Repositories returns the reference without tag and digest as written and,
@@ -81,9 +109,9 @@ func (f Finding) Repositories() (from, to string) {
 		return f.Base, ""
 	}
 	rest := f.Base
-	if f.HostLen > 0 {
+	if f.PrefixLen > 0 {
 		// A registry-only finding is the host alone.
-		rest = strings.TrimPrefix(f.Base[f.HostLen:], "/")
+		rest = strings.TrimPrefix(f.Base[f.PrefixLen:], "/")
 	}
 	if f.Library {
 		rest = "library/" + rest
@@ -108,6 +136,9 @@ type Rewritten struct {
 	// from a registry-only key, or a repository whose tag or digest is a
 	// template. It is reported but not pre-warmed.
 	Partial bool `json:"-"`
+	// Disabled marks an image that values.yaml has only under maps whose
+	// enabled key is false. It is rewritten and reported like any other.
+	Disabled bool `json:"-"`
 }
 
 // Unmapped is an entry of the unmapped annotation.
@@ -172,6 +203,7 @@ func Resolve(findings []Finding, appVersion func(dir string) string) Report {
 	var r Report
 	var paths pathBudget
 	seen := map[key]int{}
+	enabled := map[int]bool{}
 	for _, f := range findings {
 		suffix, assumed := f.Suffix, false
 		if f.NeedsAppVersion {
@@ -203,6 +235,8 @@ func Resolve(findings []Finding, appVersion func(dir string) string) Report {
 		}
 		e := &r.Rewritten[i]
 		e.TagAssumed = e.TagAssumed && assumed
+		enabled[i] = enabled[i] || f.Component == ComponentEnabled
+		e.Disabled = !enabled[i] && (e.Disabled || f.Component == ComponentDisabled)
 		paths.add(&e.Paths, f)
 	}
 	return r

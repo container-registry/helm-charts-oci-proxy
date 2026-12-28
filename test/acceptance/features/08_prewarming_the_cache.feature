@@ -142,6 +142,57 @@ Feature: 8. Pre-warming the cache
       /v2/ghcr-proxy/x/digest/manifests/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
       """
 
+  Scenario: A private mirror that is not Harbor gets its own credentials
+    Given the static mirror "mirror.example.com" can serve these images:
+      | repository                              | tag    | platforms |
+      | k8s-proxy/metrics-server/metrics-server | 0.9.0  | 1         |
+    And the static mirror accepts only the user "puller" with the password "mirror-secret"
+    And the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=registry.k8s.io=mirror.example.com/k8s-proxy PREWARM_IMAGES=true PREWARM_BLOBS=true PREWARM_REGISTRY=mirror.example.com PREWARM_USERNAME=puller PREWARM_PASSWORD=mirror-secret
+    When I pull "charts.example.com/fixtures/assumed-tag" version "0.1.0" through the proxy
+    Then within 10 seconds the static mirror received GET requests for the blobs of "k8s-proxy/metrics-server/metrics-server:0.9.0"
+    And the log contains no "mirror-secret"
+
+  Scenario Outline: A mirror that limits requests with Retry-After: <seconds>
+    Given the static mirror "mirror.example.com" can serve these images:
+      | repository                              | tag    | platforms |
+      | k8s-proxy/metrics-server/metrics-server | 0.9.0  | 1         |
+    And the static mirror answers the next 1 request with 429 and "Retry-After: <seconds>"
+    And the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=registry.k8s.io=mirror.example.com/k8s-proxy PREWARM_IMAGES=true
+    When I pull "charts.example.com/fixtures/assumed-tag" version "0.1.0" through the proxy
+    Then after 5 seconds the static mirror received exactly <requests> GET requests for "/v2/k8s-proxy/metrics-server/metrics-server/manifests/0.9.0"
+
+    Examples:
+      | seconds | requests |
+      | 2       | 2        |
+      | 3600    | 1        |
+
+  Scenario: PREWARM_PLATFORMS limits the platform manifests that are requested
+    Given the static mirror "mirror.example.com" can serve these images:
+      | repository                              | tag    | platforms |
+      | k8s-proxy/metrics-server/metrics-server | 0.9.0  | 4         |
+    And the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=registry.k8s.io=mirror.example.com/k8s-proxy PREWARM_IMAGES=true PREWARM_PLATFORMS=linux/amd64,linux/arm64
+    When I pull "charts.example.com/fixtures/assumed-tag" version "0.1.0" through the proxy
+    Then after 3 seconds the static mirror received a GET for exactly 2 platform manifests of "k8s-proxy/metrics-server/metrics-server:0.9.0"
+
+  Scenario Outline: Images of disabled components, with PREWARM_SKIP_DISABLED=<skip>
+    Given the static mirror "mirror.example.com" can serve these images:
+      | repository               | tag | platforms |
+      | quay-proxy/org/app       | 1   | 1         |
+      | quay-proxy/org/exporter  | 2   | 1         |
+    And the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=quay.io=mirror.example.com/quay-proxy PREWARM_IMAGES=true PREWARM_SKIP_DISABLED=<skip>
+    When I pull "charts.example.com/fixtures/disabled" version "0.1.0" through the proxy
+    Then the pulled chart's "values.yaml" contains the line "image: mirror.example.com/quay-proxy/org/exporter:2"
+    And within 10 seconds the static mirror received GET requests for:
+      """
+      /v2/quay-proxy/org/app/manifests/1
+      """
+    And after 2 seconds the static mirror received exactly <requests> GET requests for "/v2/quay-proxy/org/exporter/manifests/2"
+
+    Examples:
+      | skip  | requests |
+      | false | 1        |
+      | true  | 0        |
+
   Scenario: A tag assumed from appVersion is requested with the other "v" form when it does not exist
     Given the static mirror "mirror.example.com" can serve these images:
       | repository                              | tag    | platforms |

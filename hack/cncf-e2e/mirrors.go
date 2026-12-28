@@ -11,11 +11,11 @@ import (
 // proxy's IMAGE_MIRRORS), and the targets that count as rewritten.
 type mirrors struct {
 	targets []string
-	// pairs are the source host and target of each -mirrors entry.
+	// pairs are the source prefix and target of each -mirrors entry.
 	pairs [][2]string
-	// sources are canonical registry hosts; empty when the run does not know
-	// them, which leaves rewrite coverage undefined.
-	sources map[string]bool
+	// mapping is nil when the run does not know the sources, which leaves
+	// rewrite coverage undefined.
+	mapping *images.Mapping
 }
 
 // parseMirrors reads -mirrors with the proxy's own IMAGE_MIRRORS parser, so a
@@ -25,12 +25,12 @@ func parseMirrors(s string) (*mirrors, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &mirrors{sources: map[string]bool{}}
-	for _, host := range mapping.Hosts() {
-		target, _ := mapping.Lookup(host)
-		m.sources[host] = true
-		m.targets = append(m.targets, target)
-		m.pairs = append(m.pairs, [2]string{host, target})
+	m := &mirrors{mapping: mapping}
+	for _, r := range mapping.Rules() {
+		if r.Target != "" {
+			m.targets = append(m.targets, r.Target)
+			m.pairs = append(m.pairs, [2]string{r.Prefix, r.Target})
+		}
 	}
 	return m, nil
 }
@@ -44,13 +44,15 @@ func parseTarget(v string) (string, error) {
 	return v, nil
 }
 
-// mirrored reports whether the registry of a rendered reference is mapped.
+// mirrored reports whether a rendered reference is mapped.
 func (m *mirrors) mirrored(ref string) bool {
 	if m == nil {
 		return false
 	}
-	host, _, _ := strings.Cut(normalizeRef(ref), "/")
-	return m.sources[images.CanonicalHost(host)]
+	repo, _, _ := images.SplitReference(normalizeRef(ref))
+	host, path, _ := strings.Cut(repo, "/")
+	target, _, _ := m.mapping.Find(host, path)
+	return target != ""
 }
 
 // originals returns the upstream references a rewritten one can stand for,
@@ -59,8 +61,15 @@ func (m *mirrors) mirrored(ref string) bool {
 func (m *mirrors) originals(ref string) []string {
 	var out []string
 	for _, p := range m.pairs {
-		if hasPathPrefix(ref, p[1]) {
-			out = append(out, normalizeRef(p[0]+strings.TrimPrefix(ref, p[1])))
+		if !hasPathPrefix(ref, p[1]) {
+			continue
+		}
+		from := normalizeRef(p[0] + strings.TrimPrefix(ref, p[1]))
+		// A longer rule, or an exclusion, may cover this source instead.
+		repo, _, _ := images.SplitReference(from)
+		host, path, _ := strings.Cut(repo, "/")
+		if target, _, _ := m.mapping.Find(host, path); target == p[1] {
+			out = append(out, from)
 		}
 	}
 	return out

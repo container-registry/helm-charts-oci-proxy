@@ -26,7 +26,7 @@ instead of `ACCEPTANCE_TAGS`. `ACCEPTANCE_KEEP=1` keeps the scratch directories.
 |---|---|
 | none | hermetic; runs everywhere, no network |
 | `@network` | real upstreams, for example cert-manager 1.17.1 from `charts.jetstack.io` (exact line numbers of chapter 6) |
-| `@harbor` | a real Harbor instead of the fake; needs `ACCEPTANCE_HARBOR_URL`, `ACCEPTANCE_HARBOR_ADMIN_USERNAME`, `ACCEPTANCE_HARBOR_ADMIN_PASSWORD`, `ACCEPTANCE_HARBOR_ROBOT_NAME`, `ACCEPTANCE_HARBOR_ROBOT_SECRET` (system robot with `project:list`, `registry:list`, and `repository:pull` on all projects for the pre-warm scenario; any robot name prefix). Steps that arrange state only a fake allows fail with a clear error there. After each scenario every project and registry endpoint that did not exist before it is deleted, so the instance must be dedicated to the run; a failed cleanup fails the scenario. |
+| `@harbor` | a real Harbor instead of the fake; needs `ACCEPTANCE_HARBOR_URL`, `ACCEPTANCE_HARBOR_ADMIN_USERNAME`, `ACCEPTANCE_HARBOR_ADMIN_PASSWORD`, `ACCEPTANCE_HARBOR_ROBOT_NAME`, `ACCEPTANCE_HARBOR_ROBOT_SECRET` (system robot with `project:list`, `registry:list`, and `repository:pull` on all projects for the pre-warm scenario; any robot name prefix). Steps that arrange state only a fake allows fail with a clear error there. The instance can be shared: existing proxy caches are hidden from the scenario (`sharedHarbor`), and only the projects and registry endpoints it created are deleted afterwards. A failed cleanup fails the scenario. Two runs at the same time collide on the names `quay-proxy` and `proxy-quay-io`. |
 
 ## Harness
 
@@ -60,9 +60,8 @@ instead of `ACCEPTANCE_TAGS`. `ACCEPTANCE_KEEP=1` keeps the scratch directories.
 
 Run on 2026-12-04 against `feat/image-proxy` with the supported layouts: 109 hermetic scenarios, 109 pass
 (703 steps). The two `@network`
-scenarios pass against the real cert-manager 1.17.1 from `charts.jetstack.io`. The `@harbor`
-ones ran against a real Harbor on 2026-11-30, which led to corrections of the guide and the harness; the Harbor client
-and the pre-warming code changed after that run and have not been run against a real Harbor since.
+scenarios pass against the real cert-manager 1.17.1 from `charts.jetstack.io`. The four
+`@harbor` scenarios pass against a shared Harbor 2.17 (2026-12-28).
 
 Changes to the specs while implementing, each because the spec contradicted the guide or the design:
 

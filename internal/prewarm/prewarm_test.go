@@ -35,6 +35,8 @@ type testRegistry struct {
 	notFound map[string]bool
 	// status paths are answered with that status and still recorded.
 	status map[string]int
+	// retryAfter is the Retry-After header of a status answer.
+	retryAfter string
 
 	mu       sync.Mutex
 	reqs     []string
@@ -57,6 +59,9 @@ func (r *testRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mu.Unlock()
 	time.Sleep(r.delay)
 	if s := r.status[req.URL.Path]; s != 0 {
+		if r.retryAfter != "" {
+			w.Header().Set("Retry-After", r.retryAfter)
+		}
 		w.WriteHeader(s)
 	} else if r.notFound[req.URL.Path] {
 		w.WriteHeader(http.StatusNotFound)
@@ -204,11 +209,11 @@ func TestPrewarmBlobsAuthAndDigest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	p := New(ctx, Config{Concurrency: 1, Blobs: true, Log: log.New(io.Discard, "", 0),
-		Registry: func(h string) (authn.Authenticator, bool) {
+		Registry: func(h string) Access {
 			if h == host {
-				return &authn.Basic{Username: "robot$x", Password: "s"}, false
+				return Access{Auth: &authn.Basic{Username: "robot$x", Password: "s"}}
 			}
-			return authn.Anonymous, false
+			return Access{Auth: authn.Anonymous}
 		}})
 	p.Enqueue([]images.Rewritten{
 		{To: host + "/proxy/app:v1"},
@@ -524,5 +529,20 @@ func TestPrewarmNestedIndexDepthAndSharedChildren(t *testing.T) {
 	r, _ = name.ParseReference(host + "/proxy/app:deep")
 	if err := p.warmRef(ctx, puller, r); err == nil || !strings.Contains(err.Error(), "nested deeper") {
 		t.Errorf("index nested %d levels: %v, want a depth error", maxIndexDepth+1, err)
+	}
+}
+
+func TestPrewarmSkipsDisabledComponents(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		reg, host := newTestRegistry(t)
+		seedImage(t, host+"/proxy/on:1", 1)
+		seedImage(t, host+"/proxy/off:1", 1)
+		reg.reset()
+		p := New(t.Context(), Config{Concurrency: 1, SkipDisabled: skip, Log: log.New(io.Discard, "", 0)})
+		p.Enqueue([]images.Rewritten{{To: host + "/proxy/off:1", Disabled: true}, {To: host + "/proxy/on:1"}})
+		waitFor(t, "the enabled image", func() bool { return contains(reg.requests(), "GET /v2/proxy/on/manifests/1") })
+		if got := contains(reg.requests(), "GET /v2/proxy/off/manifests/1"); got == skip {
+			t.Errorf("SkipDisabled=%v: disabled image requested: %v", skip, got)
+		}
 	}
 }

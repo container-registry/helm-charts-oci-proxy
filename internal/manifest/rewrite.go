@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
@@ -395,7 +396,7 @@ func rewriteChart(ctx context.Context, dst io.Writer, src io.Reader, plan rewrit
 		}
 		return bytes.NewReader(content), int64(len(content)), nil
 	})
-	if err == nil && plan.images != nil && plan.images.Implicit {
+	if err == nil && plan.images != nil && (plan.images.Implicit || slices.ContainsFunc(res.values, func(f images.Finding) bool { return f.Coupled })) {
 		err = guardImages(log, func() error {
 			keys, err := res.composedRegistries(ctx)
 			if err != nil {

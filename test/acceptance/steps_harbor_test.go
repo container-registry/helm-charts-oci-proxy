@@ -38,6 +38,9 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 				continue
 			}
 			c := row.Cells
+			if w.shared != nil && (w.shared.exists("projects/"+c[0].Value) || w.shared.exists("registries/"+c[1].Value)) {
+				return fmt.Errorf("the project %s or the endpoint %s exists in this Harbor already, and is not touched", c[0].Value, c[1].Value)
+			}
 			if err := w.harbor.addProxyCache(c[0].Value, c[1].Value, c[2].Value, c[3].Value); err != nil {
 				return err
 			}
@@ -352,6 +355,14 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 		return seed(w.fake.reg, t)
 	})
 	sc.Step(`^the static mirror "mirror.example.com" can serve these images:$`, func(t *godog.Table) error { return seed(w.mirror, t) })
+	sc.Step(`^the static mirror answers the next (\d+) requests? with 429 and "Retry-After: ([^"]*)"$`, func(n int, retryAfter string) error {
+		w.mirror.throttle(n, retryAfter)
+		return nil
+	})
+	sc.Step(`^the static mirror accepts only the user "([^"]*)" with the password "([^"]*)"$`, func(user, password string) error {
+		w.mirror.requireLogin(user, password)
+		return nil
+	})
 	sc.Step(`^Harbor's registry answers every request after (\d+) ms$`, func(ms int) error {
 		if w.fake == nil {
 			return errFakeOnly
@@ -403,6 +414,21 @@ func registerHarborSteps(sc *godog.ScenarioContext, w *world) {
 			}
 			return paths, err
 		})
+	})
+	sc.Step(`^after (\d+) seconds `+registryName+` received a GET for exactly (\d+) platform manifests? of "([^"]*)"$`, func(sec int, which string, n int, ref string) error {
+		reg, err := w.registryNamed(which)
+		if err != nil {
+			return err
+		}
+		time.Sleep(time.Duration(sec) * time.Second)
+		paths, err := imagePaths(ref, "manifests", func(i seededImage) []string { return i.platformManifests })(reg)
+		if err != nil {
+			return err
+		}
+		if got := len(paths) - len(reg.missingGETs(paths, true)); got != n {
+			return fmt.Errorf("%d platform manifests requested, want %d:\n%s", got, n, reg.describe())
+		}
+		return nil
 	})
 	sc.Step(`^within (\d+) seconds `+registryName+` received GET requests for the blobs of "([^"]*)"$`, func(sec int, which, ref string) error {
 		return awaitGETs(sec, which, true, imagePaths(ref, "blobs", func(i seededImage) []string { return i.blobs }))

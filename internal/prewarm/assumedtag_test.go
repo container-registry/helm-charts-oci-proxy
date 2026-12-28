@@ -24,7 +24,12 @@ func TestAlternativeTag(t *testing.T) {
 
 func warmOne(t *testing.T, r images.Rewritten, out io.Writer) (failed bool) {
 	t.Helper()
-	p := New(t.Context(), Config{Concurrency: 1, Log: log.New(out, "", 0)})
+	return warmWith(t, Config{Log: log.New(out, "", 0)}, r)
+}
+
+func warmWith(t *testing.T, cfg Config, r images.Rewritten) (failed bool) {
+	t.Helper()
+	p := New(t.Context(), cfg)
 	failures := prewarmFailures.Value()
 	p.Enqueue([]images.Rewritten{r})
 	waitFor(t, "the reference to be handled", func() bool {

@@ -110,10 +110,10 @@ func TestReportHasNoPathsThroughMergeKeys(t *testing.T) {
 
 func TestReportPathsOfSubchartsAndAnnotations(t *testing.T) {
 	fs := []Finding{
-		{Dir: "top", Base: "quay.io/x/y", Suffix: ":1", Target: "h.example.com/q", HostLen: 7, At: []string{"image"}},
-		{Dir: "top/charts/a", Base: "quay.io/x/y", Suffix: ":1", Target: "h.example.com/q", HostLen: 7, At: []string{"image"}},
+		{Dir: "top", Base: "quay.io/x/y", Suffix: ":1", Target: "h.example.com/q", PrefixLen: 7, At: []string{"image"}},
+		{Dir: "top/charts/a", Base: "quay.io/x/y", Suffix: ":1", Target: "h.example.com/q", PrefixLen: 7, At: []string{"image"}},
 		{Dir: "top/charts/a/charts/b", Base: "gcr.io/x", Suffix: ":1", Reason: ReasonNoMapping, At: []string{"image"}},
-		{Dir: "top", Base: "quay.io/only/annotated", Suffix: ":1", Target: "h.example.com/q", HostLen: 7},
+		{Dir: "top", Base: "quay.io/only/annotated", Suffix: ":1", Target: "h.example.com/q", PrefixLen: 7},
 	}
 	rep := Resolve(fs, func(string) string { return "" })
 	b, _ := json.Marshal(rep.Rewritten)

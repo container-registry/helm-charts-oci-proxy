@@ -209,6 +209,50 @@ Step 3 prints:
   diff up/cert-manager/values.yaml rw/cert-manager/values.yaml | grep -c '^>'   # 5
   ```
 
+### Repository prefixes
+
+A key of `IMAGE_MIRRORS` can carry a repository path after the host. The rule then applies to the repositories below
+that path, and its target replaces host and path together. The target `-` excludes a host or prefix from rewriting:
+
+```bash
+IMAGE_MIRRORS=docker.io=harbor.example.com/dockerhub-proxy,docker.io/bitnami=harbor.example.com/dockerhub-proxy/bitnamilegacy,quay.io/internal=-
+```
+
+| Reference | Becomes |
+|---|---|
+| `docker.io/grafana/grafana:11` | `harbor.example.com/dockerhub-proxy/grafana/grafana:11` |
+| `docker.io/bitnami/redis:7` | `harbor.example.com/dockerhub-proxy/bitnamilegacy/redis:7` |
+| `docker.io/bitnamiold/redis:7` | `harbor.example.com/dockerhub-proxy/bitnamiold/redis:7` |
+| `quay.io/internal/tool:1` | unchanged, listed in `unmapped` with reason `excluded` |
+| `quay.io/other/tool:1` | unchanged with reason `no-mapping`, or as Harbor discovery maps `quay.io` |
+
+- The longest matching prefix wins, whatever the order of the entries and also over a host that Harbor discovery
+  maps. Only whole path segments match: `docker.io/bitnami` does not apply to `docker.io/bitnamiold`.
+- A prefix can name one repository: `docker.io/bitnami/redis=harbor.example.com/dockerhub-proxy/valkey/valkey`. The
+  target then needs a path. Tags and digests are kept, so the target has to hold the same ones.
+- An official Docker Hub image is matched as `docker.io/library/<name>`. `docker.io/nginx` is the namespace `nginx`,
+  not the image `nginx`.
+- The `images` annotations and `Images.lock` follow the same rules.
+
+Charts often write registry and repository in two keys. When a prefix reaches into the repository, both change: the
+repository key gets as many trailing segments of the target as the prefix covers there, the registry key the rest.
+With the rules above, `registry: docker.io` and `repository: bitnami/redis` become
+`registry: harbor.example.com/dockerhub-proxy` and `repository: bitnamilegacy/redis`. Overriding only one of the two
+keys at install time (`--set image.registry=...`) then combines it with the rewritten other one.
+
+A rule is not applied where the proxy cannot tell which images it hits, or where another value would be combined with
+half of it. The reference then stays as published and is listed in `unmapped`:
+
+| Case | Reason |
+|---|---|
+| a registry-only key such as `global.imageRegistry: docker.io` while longer `docker.io/...` rules exist | `prefix-rule` |
+| the chart, or a parent's `global`, has a chart-wide registry, and the rule changes the repository key | `prefix-rule` |
+| a parent chart overrides only the registry or only the repository of a subchart's image, and rules exist below the registry | `prefix-rule` |
+| the prefix is a whole repository and the target has no path | `prefix-rule` |
+| two images share a key through a YAML anchor and need different values in it | `shared-value` |
+
+Without prefixes and exclusions in `IMAGE_MIRRORS` nothing of this section applies.
+
 ### Misconfiguration is rejected at start
 
 `REWRITE_IMAGES=true` needs at least one mapping source (`IMAGE_MIRRORS` or `HARBOR_URL`). Without one the proxy
@@ -219,8 +263,8 @@ docker run --rm -e REWRITE_IMAGES=true 8gears.container-registry.com/library/hel
 echo $?   # non-zero; the log names REWRITE_IMAGES
 ```
 
-The same holds for an `IMAGE_MIRRORS` key that is not a bare host (`https://quay.io=...`, `quay.io/jetstack=...`)
-or a target that is not `host[:port][/path]` with a host name or IPv4 address (a bracketed IPv6 host is refused).
+The same holds for an `IMAGE_MIRRORS` key that is not a host with an optional repository prefix (`https://quay.io=...`,
+`quay.io/Jetstack=...`) or a target that is neither `-` nor `host[:port][/path]` with a host name or IPv4 address (a bracketed IPv6 host is refused).
 A key host and a target host must have a dot or a port, or be `localhost`: a reference that starts with a single-label
 host such as `mirror/cache/app` is a Docker Hub repository, so such a target pulls from Docker Hub and such a key never
 matches. `HARBOR_URL` follows the target rule: a bracketed IPv6 host is refused, and so is a single-label host without
@@ -241,7 +285,7 @@ The proxy lists all Harbor projects, keeps the proxy cache projects (projects wi
 maps the host of each project's endpoint URL to `<HARBOR_URL host>/<project name>`. A project `quay-proxy` whose
 endpoint is `https://quay.io` yields `quay.io -> harbor.example.com/quay-proxy`. The list is cached for
 `IMAGE_MAPPING_TTL` seconds (default `300`). If `IMAGE_MIRRORS` names the same upstream host, the static entry
-wins.
+wins; its longer prefixes apply on top of the discovered host, and `quay.io=-` turns a discovered host off.
 
 ### Steps
 
@@ -360,6 +404,8 @@ Reasons in `unmapped`:
 | `nested-archive` | `from` is a `charts/*.tgz` archive inside the chart; it is passed through unchanged |
 | `images-annotation` | the chart's `images` annotation could not be rewritten to match its rewritten `values.yaml` (chapter 5), so none of the chart's images was rewritten |
 | `docker-hub-registry-only` | `from` is the value of a registry-only key that names Docker Hub without a namespace, and `docker.io` is mapped; see [Supported layouts](#supported-layouts) |
+| `excluded` | an `IMAGE_MIRRORS` entry with the target `-` covers it ([Repository prefixes](#repository-prefixes)) |
+| `prefix-rule` | a repository prefix of `IMAGE_MIRRORS` may apply, but the rewrite could send images elsewhere ([Repository prefixes](#repository-prefixes)) |
 | `shared-value` | the registry or repository is a YAML anchor that another image map reads and needs rewritten differently or not at all ([Rules](#rules-that-hold-for-every-chart)) |
 | `ambiguous-image-keys` | the map has `registry`, `repository` and `image` strings, or `repository` and an `image` with a host; `from` joins them without tag |
 
@@ -423,7 +469,7 @@ carries the `unmapped` annotation.
 
 ### Verify
 
-- Every `to` value equals its `from` value with the mapped registry host replaced by the target; the remainder
+- Every `to` value equals its `from` value with the mapped registry host, or the prefix of a prefix rule, replaced by the target; the remainder
   of the string is identical.
 - Every image `helm template` renders from a `rewritten` entry without `tagAssumed` equals that entry's `to`, unless
   its template composes the tag (adds a suffix such as `-distroless`). With `tagAssumed` compare the repository; the
@@ -721,7 +767,7 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   missing, as for an untagged `kubectl` image, the failure is logged as an assumed tag and counted in
   `prewarm_failures`. A tag the chart states is never changed.
 - Requests to targets on the `HARBOR_URL` host authenticate with `HARBOR_USERNAME` / `HARBOR_PASSWORD`. Requests
-  to other targets are anonymous.
+  to other targets are anonymous, except those to a [private mirror](#a-private-mirror-that-is-not-harbor).
 - `PREWARM_BLOBS` decides how soon Harbor has the image, not whether it stores the layers. After a manifest
   request Harbor checks every 20 s, up to 10 times, whether the config and layers are in its storage. With the
   default `false` nobody requests them, so after about 200 s Harbor fetches the missing ones from the upstream
@@ -731,12 +777,69 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   takes its full size in Harbor's storage and is downloaded from the upstream once. A mirror other than Harbor may
   cache only what is requested; it then needs `true` to hold the layers. (Read from `src/controller/proxy` of
   goharbor/harbor at `d6fb13fa7a`, 2026-12-24.)
+- `PREWARM_PLATFORMS`, for example `linux/amd64,linux/arm64`, limits which platforms of a multi-platform image are
+  requested; empty (default) requests all, attestations included. An entry without a variant matches every variant
+  (`linux/arm` matches `linux/arm/v7`), attestations are then skipped, and an image without an index is always requested. An image with none of
+  the platforms counts as failed. Read [what Harbor stores then](#platforms-harbor-does-not-have) first.
+- `PREWARM_SKIP_DISABLED=true` leaves out images that `values.yaml` has only under maps with `enabled: false`, at any
+  level above the image. The default `false` requests them, so that enabling a component later finds its image in the
+  cache. It changes nothing about rewriting or the annotations. Only the literal `false` in the same file counts:
+  `"false"`, `no` or another key such as `create` do not, and neither does a parent chart that switches a subchart off
+  with `<name>.enabled: false`. An image that another place uses without such a map is requested, and so is one that
+  only `Chart.yaml` or `Images.lock` name.
 - At most `PREWARM_CONCURRENCY` (default `4`) requests run at once. Repeated references are requested once. The
   queue is bounded; references that do not fit are dropped and counted in `prewarm_dropped`.
 - Pre-warming runs in the background. It never delays or fails a chart pull.
 - Every preparation of a chart, including the one after `MANIFEST_CACHE_TTL` expired, hands its rewritten
   references over. A reference that failed is requested again the next time; one that was warmed is not requested
   again for 10 minutes. A platform that fails does not stop the other platforms of an index.
+- A request answered 429 or 503 is sent up to 3 times, after the time in `Retry-After` and at least 1 s and 3 s. When
+  the registry asks for more than 60 s, the image fails at once, the rest of it is not requested from that host, and
+  it is tried again with the next preparation of the chart. A waiting image occupies one of the
+  `PREWARM_CONCURRENCY` workers, for at most 10 minutes.
+
+### A private mirror that is not Harbor
+
+`PREWARM_REGISTRY`, `PREWARM_USERNAME` and `PREWARM_PASSWORD` are the host and login of one private registry among the
+`IMAGE_MIRRORS` targets. Set all three. The Harbor of `HARBOR_URL` keeps using its own credentials, so naming its host
+here stops the start, as does a host that no target uses. In Kubernetes the password comes from a Secret:
+
+```yaml
+app:
+  env_vars:
+    REWRITE_IMAGES: true
+    IMAGE_MIRRORS: quay.io=mirror.example.com/quay
+    PREWARM_IMAGES: true
+    PREWARM_REGISTRY: mirror.example.com
+extraEnv:
+  - name: PREWARM_USERNAME
+    valueFrom:
+      secretKeyRef: {name: chartproxy-mirror, key: username}
+  - name: PREWARM_PASSWORD
+    valueFrom:
+      secretKeyRef: {name: chartproxy-mirror, key: password}
+```
+
+The login is only used for pre-warming; clusters still need their own `imagePullSecrets`. It is sent over HTTPS to
+exactly this host and port. A redirect, for example to blob storage, is followed without it. A registry whose token
+service is on another host, as with Docker Hub, therefore cannot be used: pre-warming fails with
+`the credentials of <registry> are not sent to <token service>`. The log never shows the password.
+
+### Platforms Harbor does not have
+
+With `PREWARM_PLATFORMS` Harbor gets the index of an image but not all platform manifests it lists. Harbor waits up to
+400 s for the missing ones and then stores a trimmed index that lists only the platforms it has. The trimmed index has
+another digest than the one upstream. (Read from `src/controller/proxy` of goharbor/harbor at `d6fb13fa7a`, not
+measured.)
+
+- While Harbor reaches the upstream, nothing changes for clients: they get the original index, and a platform that was
+  not pre-warmed is fetched on its first pull, as without pre-warming.
+- Harbor also keeps the original index in Redis for 7 days.
+- When the upstream is unreachable and that copy is gone, a pull by tag can only get the trimmed index, which fails on
+  the other platforms, and a pull by the digest of the original index finds nothing, on every platform.
+
+Set it when all nodes have the listed platforms and the storage matters. Leave it empty when Harbor has to replace the
+upstream, or when charts pin images by index digest.
 
 ### Steps
 
@@ -1022,7 +1125,7 @@ The proxy keeps prepared charts in memory per pod. Run one replica with the `Rec
 
 | Symptom | Check |
 |---|---|
-| Proxy exits at start | The log lists every invalid variable. `REWRITE_IMAGES=true` needs `IMAGE_MIRRORS` or `HARBOR_URL`; `HARBOR_URL` needs `HARBOR_USERNAME` and `HARBOR_PASSWORD`; `AUTO_PROVISION_PROXY_CACHE=true` needs `HARBOR_URL`, credentials and `AUTO_PROVISION_HOSTS`. |
+| Proxy exits at start | The log lists every invalid variable. `REWRITE_IMAGES=true` needs `IMAGE_MIRRORS` or `HARBOR_URL`; `HARBOR_URL` needs `HARBOR_USERNAME` and `HARBOR_PASSWORD`; `AUTO_PROVISION_PROXY_CACHE=true` needs `HARBOR_URL`, credentials and `AUTO_PROVISION_HOSTS`; `PREWARM_REGISTRY`, `PREWARM_USERNAME` and `PREWARM_PASSWORD` go together. |
 | Chart unchanged although a mapping exists | `unmapped` annotation: reason and `from`. `image_rewrite_failures` and the log for a failed rewrite. |
 | Harbor projects not used | Robot permissions `project:list` and `registry:list`; `harbor_mapping_errors`; wait `IMAGE_MAPPING_TTL` + `MANIFEST_CACHE_TTL`. |
 | Bitnami install fails with "Original containers have been substituted" | The `images` annotation of the served chart (chapter 5). The chart must come from the proxy with rewriting enabled, not from upstream with `--set image.registry`. |
@@ -1037,7 +1140,7 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | Variable | Default | Meaning |
 |---|---|---|
 | `REWRITE_IMAGES` | `false` | Enable discovery and rewriting. Requires `IMAGE_MIRRORS` or `HARBOR_URL`. The settings below are validated at start but take effect only with `REWRITE_IMAGES=true`, so it switches image rewriting, pre-warming and auto-provisioning off together. |
-| `IMAGE_MIRRORS` | empty | Static mapping, comma-separated `<registry host>=<target>`, for example `docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy`. Keys are bare hosts; targets are `host[:port][/path]`. Wins over Harbor for the same host. |
+| `IMAGE_MIRRORS` | empty | Static mapping, comma-separated `<registry host>[/<repository prefix>]=<target>`, with the target `-` for "do not rewrite", for example `docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy`. Keys are hosts, optionally with a repository prefix, and the longest match wins ([chapter 2](#repository-prefixes)); targets are `host[:port][/path]`. Wins over Harbor for the same host. |
 | `HARBOR_URL` | empty | Enables Harbor discovery: `https://host[:port]` (or `http://`, which sends the credentials unencrypted), no path. The target host is the host of this URL. Pre-warm requests to targets on this host use the Harbor credentials. Requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`. |
 | `HARBOR_USERNAME` / `HARBOR_PASSWORD` | empty | System robot with `project:list` and `registry:list`; a Harbor administrator for auto-provisioning. |
 | `REWRITE_IMPLICIT_REGISTRY` | `true` | Rewrite references without a registry as `docker.io` (chapter 7). `false` lists them as `unmapped` with reason `implicit-registry-disabled` instead. |
@@ -1045,6 +1148,10 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `PREWARM_IMAGES` | `false` | Request rewritten image manifests through the target after a chart is served. |
 | `PREWARM_BLOBS` | `false` | Also request config and layer blobs, so Harbor stores an image at its next check, within about 20 s, instead of after about 200 s ([chapter 8](#8-pre-warming-the-cache)). |
 | `PREWARM_CONCURRENCY` | `4` | Concurrent pre-warm requests, 1 to 256. |
+| `PREWARM_PLATFORMS` | empty | Platforms of a multi-platform image to request, comma-separated `<os>/<architecture>[/<variant>]`; empty requests all. Harbor then stores a trimmed index ([chapter 8](#platforms-harbor-does-not-have)). |
+| `PREWARM_SKIP_DISABLED` | `false` | Do not request images that `values.yaml` has only under maps with `enabled: false`. |
+| `PREWARM_REGISTRY` | empty | `host[:port]` of a private registry among the `IMAGE_MIRRORS` targets that is not Harbor ([chapter 8](#a-private-mirror-that-is-not-harbor)). Requires the next two. |
+| `PREWARM_USERNAME` / `PREWARM_PASSWORD` | empty | Login for `PREWARM_REGISTRY`, sent to that host only. |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |
 | `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses, single-label hosts and names outside an ICANN top-level domain additionally need `ALLOW_PRIVATE_NETWORKS=true`; non-ASCII hosts are always refused. |

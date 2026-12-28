@@ -93,7 +93,9 @@ func archiveChartName(file string) string {
 // (airflow overrides the repository of bitnami postgresql, whose templates
 // prepend image.registry), a parent's override with a registry key, a
 // chart-wide registry of the subchart or a global one of a parent, or a
-// subchart archive whose values are not read.
+// subchart archive whose values are not read. It also returns every map
+// rewritten by a prefix rule that a parent overrides only in part, see
+// images.Finding.Coupled.
 func (r *rewriteResult) composedRegistries(ctx context.Context) (map[string]bool, error) {
 	c, err := r.composedIndex(ctx)
 	if err != nil {
@@ -101,6 +103,17 @@ func (r *rewriteResult) composedRegistries(ctx context.Context) (map[string]bool
 	}
 	out := map[string]bool{}
 	for _, f := range r.values {
+		if f.Coupled && f.Reason == "" {
+			for _, p := range f.Paths {
+				found, err := c.overridden(f.Dir, p, f.Split)
+				if err != nil {
+					return nil, err
+				}
+				if found {
+					out[images.ComposedKey(f.Dir, p)] = true
+				}
+			}
+		}
 		if !f.Implied {
 			continue
 		}
@@ -140,6 +153,8 @@ type composedIndex struct {
 	// archive.
 	parent     map[string]subchart
 	registries map[string]map[string]bool
+	// references are the key paths of the image references of a chart.
+	references map[string]map[string]bool
 }
 
 func (r *rewriteResult) composedIndex(ctx context.Context) (composedIndex, error) {
@@ -150,6 +165,17 @@ func (r *rewriteResult) composedIndex(ctx context.Context) (composedIndex, error
 		named:      map[string]map[string][]string{},
 		parent:     map[string]subchart{},
 		registries: map[string]map[string]bool{},
+		references: map[string]map[string]bool{},
+	}
+	for _, f := range r.values {
+		set := c.references[f.Dir]
+		if set == nil {
+			set = map[string]bool{}
+			c.references[f.Dir] = set
+		}
+		for _, p := range f.Paths {
+			set[p] = true
+		}
 	}
 	add := func(s subchart) {
 		byName := c.children[s.parent]
@@ -254,9 +280,40 @@ func (c composedIndex) above(dir, p string) (bool, error) {
 	return false, nil
 }
 
+// overridden reports whether a parent of dir gives the image map at values
+// path p of dir another registry or another repository but not both, or for a
+// split map a global registry the templates may prepend instead.
+func (c composedIndex) overridden(dir, p string, split bool) (bool, error) {
+	s, ok := c.parent[dir]
+	if !ok {
+		return false, nil
+	}
+	pl := c.r.layouts[s.parent]
+	if split && pl.values.GlobalRegistry {
+		return true, nil
+	}
+	for _, k := range append([]string{s.name}, pl.aliases[s.name]...) {
+		pp := k
+		if p != "" {
+			pp += "." + p
+		}
+		if err := c.w.spend(annotationStepCost + len(pp)); err != nil {
+			return false, err
+		}
+		if c.registries[s.parent][pp] != c.references[s.parent][pp] {
+			return true, nil
+		}
+		if found, err := c.overridden(s.parent, pp, split); found || err != nil {
+			return found, err
+		}
+	}
+	return false, nil
+}
+
 // composedError ends a preparation whose values, written before the charts
 // that follow them in the archive were read, gave image maps an implied
-// docker.io that those charts compose with a registry of their own. The
+// docker.io that those charts compose with a registry of their own, or
+// applied a prefix rule to one they override in part. The
 // chart is prepared again with keys as images.Options.Composed.
 type composedError struct{ keys map[string]bool }
 

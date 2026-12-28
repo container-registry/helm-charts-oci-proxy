@@ -2,6 +2,8 @@ package main
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -246,5 +248,35 @@ func TestParseTarget(t *testing.T) {
 		if _, err := parseTarget(v); (err == nil) != ok {
 			t.Errorf("parseTarget(%q) = %v, want ok=%v", v, err, ok)
 		}
+	}
+}
+
+func TestMirrors_PrefixRules(t *testing.T) {
+	m, err := parseMirrors("docker.io=h.example.com/hub,docker.io/bitnami=-,docker.io/org/app=h.example.com/hub/moved/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]string{
+		"h.example.com/hub/grafana/grafana:1": "docker.io/grafana/grafana:1",
+		"h.example.com/hub/bitnami/redis:7":   "", // excluded, the proxy never writes it
+		"h.example.com/hub/org/app:1":         "", // the longer rule writes another target
+	} {
+		if got := strings.Join(m.originals(ref), " "); got != want {
+			t.Errorf("originals(%s) = %q, want %q", ref, got, want)
+		}
+	}
+	// docker.io/moved/app of the host rule has the same target.
+	if got := m.originals("h.example.com/hub/moved/app:1"); !slices.Contains(got, "docker.io/org/app:1") {
+		t.Errorf("originals of a whole repository: %v", got)
+	}
+	if hasPathPrefix("h.example.com:5000/x", "h.example.com") {
+		t.Error("a port is taken for a tag")
+	}
+	only, err := parseMirrors("docker.io=-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ci := chartImages(nil, nil, only); ci.ExpectRewrite {
+		t.Error("an exclusion alone expects rewritten images")
 	}
 }

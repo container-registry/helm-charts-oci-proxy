@@ -282,7 +282,8 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
   is pushed by digest, so it is untagged. The Redis entry for an index (`manifestlist:<repo>:<digest>`, 7 days)
   survives deletion of the project; a project re-created under the same name serves the index from Redis and
   never stores it. Harbor bug, not ours; reported separately.
-- Retention: does a pre-warm GET count as a pull for Harbor's `nDaysSinceLastPull`? Verify in M6.
+- Retention: a pre-warm GET counts as a pull for Harbor's `nDaysSinceLastPull`. On Harbor 2.17 (2026-12-28) images
+  requested only by the pre-warmer got a `pull_time`, the time of the request. A retention run was not observed.
 
 ## Decisions (2026-11-30)
 
@@ -497,8 +498,50 @@ Decision 21 changed it.
     the same in goharbor `d6fb13fa7a` and in the container-registry fork) Harbor waits up to 10 x 20 s for the blobs a manifest names, then
     fetches the missing ones with `putBlobToLocal` and pushes the manifest. `PREWARM_BLOBS=false` therefore costs the
     same storage and upstream traffic and only delays the artifact; platforms are what a filter could save. This is read
-    from the source; the current client has not been observed against a running Harbor, and whether its GETs count for
-    `nDaysSinceLastPull` retention is still open (see "Risks").
+    from the source. For `nDaysSinceLastPull` retention see "Risks".
+
+26. **`IMAGE_MIRRORS` keys may carry a repository prefix, and `-` excludes.** The longest prefix wins on whole segments,
+    also over a host from Harbor. `-` was no valid target before and an empty target stays an error, because it is what
+    an unset variable leaves behind. Official images match as `library/<name>`; reading `docker.io/nginx` as the image
+    would make it ambiguous with the namespace.
+    *Split keys.* The prefix is replaced in both keys: as many trailing target segments as the prefix covers in the
+    repository key go there, the rest into the registry key. `docker.io/bitnami` to `<hub>/bitnamilegacy` thus leaves the
+    registry key at `<hub>`, the value the host rule gives it, so an anchor shared with other images still agrees.
+    *What cannot be seen is left alone*, reason `prefix-rule`: a registry-only key whose value has longer rules below it;
+    a split rewrite when the file, or a parent's `global`, has a chart-wide registry that may replace the registry key;
+    a map with rules below its registry of which a parent overrides one key but not the other. The last is found with
+    the index of decision 20 and a second preparation. Falling back to the host rule was rejected: it would send an
+    image past the exclusion or replacement the operator asked for. The `images` annotation is mapped per reference and
+    compared as before; where values were left and the annotation was not, the chart is served with its images unchanged.
+    131 local charts give the same bytes and report as before with host-only rules. With `docker.io/bitnami` and
+    `quay.io/prometheus` rules, 133 of 666 rewritten entries follow a prefix, and one chart (2 versions) has partial overrides.
+
+27. **`PREWARM_PLATFORMS` is off by default.** Layers of every requested platform end up in Harbor (decision 25), so the
+    filter is what saves storage. It has a price: Harbor's `ManifestListCache.push` waits 20 x 20 s for all children and
+    then pushes an index with only the ones it has, under a new digest. The original bytes stay in Redis for 7 days, so
+    the difference shows only without the upstream: other platforms fail, and the pinned index digest is unknown. An
+    index entry without a platform is requested, since it may be what a node pulls. An index with none of the platforms
+    is a failure, because reporting it as warmed would hide a wrong filter.
+
+28. **`PREWARM_SKIP_DISABLED` concerns pre-warming only.** The table above rejects an `enabled`-aware walk for rewriting,
+    because a component enabled later would pull from the upstream; that stays. For the cache the cost of a wrong guess
+    is a slower first pull, so it is an opt-in. In doubt an image counts as enabled: a second use through an alias, a
+    map merged with `<<`, any value but the literal `false`. The `images` annotation and `Images.lock` list the images of
+    all components and do not make one count as enabled. A subchart switched off by its parent is not detected: that
+    needs the `condition` and `tags` of the dependency and is left out until someone asks for it.
+
+29. **One private mirror gets a login, bound to its host.** `PREWARM_REGISTRY`, `PREWARM_USERNAME` and
+    `PREWARM_PASSWORD` are plain variables, filled with `valueFrom` like the Harbor password. go-containerregistry sends
+    a login to any token service the registry names, so the transport for this mirror refuses a request with
+    credentials to another host or port or over plain HTTP, except to loopback. A redirect is followed without them. That
+    rules out registries with a token service on another host; a setting that names the token host can be added when
+    someone needs it. Requests to Harbor are unchanged: its token service follows Harbor's external URL, which may differ
+    from `HARBOR_URL`. Several private mirrors would need a list or a Docker config file and are left out.
+
+30. **`Retry-After` is honoured up to 60 s.** go-containerregistry repeats 429 and 503 after 1 s and 3 s whatever the
+    header says. Both statuses are now handled in one place, below it, with the same number of requests (3), so the two
+    do not multiply. A longer wait would block a worker for an image that the next chart preparation names again
+    anyway. The limit is known per image, not per host: another image still sends its first request.
 
 ## Memory check (2026-12-20)
 
