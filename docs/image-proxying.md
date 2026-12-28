@@ -779,12 +779,32 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   takes its full size in Harbor's storage and is downloaded from the upstream once. A mirror other than Harbor may
   cache only what is requested; it then needs `true` to hold the layers. (Read from `src/controller/proxy` of
   goharbor/harbor at `d6fb13fa7a`, 2026-12-24.)
+- `PREWARM_PLATFORMS`, for example `linux/amd64,linux/arm64`, limits which platforms of a multi-platform image are
+  requested; empty (default) requests all. An entry without a variant matches every variant (`linux/arm` matches
+  `linux/arm/v7`), attestations are skipped, and an image without an index is always requested. An image with none of
+  the platforms counts as failed. Read [what Harbor stores then](#platforms-harbor-does-not-have) first.
 - At most `PREWARM_CONCURRENCY` (default `4`) requests run at once. Repeated references are requested once. The
   queue is bounded; references that do not fit are dropped and counted in `prewarm_dropped`.
 - Pre-warming runs in the background. It never delays or fails a chart pull.
 - Every preparation of a chart, including the one after `MANIFEST_CACHE_TTL` expired, hands its rewritten
   references over. A reference that failed is requested again the next time; one that was warmed is not requested
   again for 10 minutes. A platform that fails does not stop the other platforms of an index.
+
+### Platforms Harbor does not have
+
+With `PREWARM_PLATFORMS` Harbor gets the index of an image but not all platform manifests it lists. Harbor waits up to
+400 s for the missing ones and then stores a trimmed index that lists only the platforms it has. The trimmed index has
+another digest than the one upstream. (Read from `src/controller/proxy` of goharbor/harbor at `d6fb13fa7a`, not
+measured.)
+
+- While Harbor reaches the upstream, nothing changes for clients: they get the original index, and a platform that was
+  not pre-warmed is fetched on its first pull, as without pre-warming.
+- Harbor also keeps the original index in Redis for 7 days.
+- When the upstream is unreachable and that copy is gone, a pull by tag can only get the trimmed index, which fails on
+  the other platforms, and a pull by the digest of the original index finds nothing, on every platform.
+
+Set it when all nodes have the listed platforms and the storage matters. Leave it empty when Harbor has to replace the
+upstream, or when charts pin images by index digest.
 
 ### Steps
 
@@ -1093,6 +1113,7 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `PREWARM_IMAGES` | `false` | Request rewritten image manifests through the target after a chart is served. |
 | `PREWARM_BLOBS` | `false` | Also request config and layer blobs, so Harbor stores an image at its next check, within about 20 s, instead of after about 200 s ([chapter 8](#8-pre-warming-the-cache)). |
 | `PREWARM_CONCURRENCY` | `4` | Concurrent pre-warm requests, 1 to 256. |
+| `PREWARM_PLATFORMS` | empty | Platforms of a multi-platform image to request, comma-separated `<os>/<architecture>[/<variant>]`; empty requests all. Harbor then stores a trimmed index ([chapter 8](#platforms-harbor-does-not-have)). |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |
 | `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses, single-label hosts and names outside an ICANN top-level domain additionally need `ALLOW_PRIVATE_NETWORKS=true`; non-ASCII hosts are always refused. |

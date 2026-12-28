@@ -68,6 +68,9 @@ type Config struct {
 	// Reference applies to references with a tag and a digest; empty means
 	// ReferenceDigest.
 	Reference Reference
+	// Platforms limits which platform manifests of an index are requested;
+	// empty means all.
+	Platforms []Platform
 	// Registry returns how to reach a target registry host: its credentials
 	// and whether it speaks plain HTTP.
 	Registry func(host string) (auth authn.Authenticator, insecure bool)
@@ -272,8 +275,17 @@ func (p *Prewarmer) warmDesc(ctx context.Context, puller *remote.Puller, repo na
 		return err
 	}
 	var errs []error
+	skipped, matched := 0, false
 	for _, m := range idx.Manifests {
-		if !m.MediaType.IsImage() && !m.MediaType.IsIndex() || seen[m.Digest.String()] {
+		if !m.MediaType.IsImage() && !m.MediaType.IsIndex() {
+			continue
+		}
+		if !p.wants(m.Platform) {
+			skipped++
+			continue
+		}
+		matched = true
+		if seen[m.Digest.String()] {
 			continue
 		}
 		seen[m.Digest.String()] = true
@@ -288,6 +300,9 @@ func (p *Prewarmer) warmDesc(ctx context.Context, puller *remote.Puller, repo na
 				break
 			}
 		}
+	}
+	if skipped > 0 && !matched {
+		return fmt.Errorf("none of its %d platforms is %s", skipped, platformList(p.cfg.Platforms))
 	}
 	return errors.Join(errs...)
 }

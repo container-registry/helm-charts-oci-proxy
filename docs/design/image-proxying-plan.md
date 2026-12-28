@@ -516,6 +516,13 @@ Decision 21 changed it.
     131 local charts give the same bytes and report as before with host-only rules. With `docker.io/bitnami` and
     `quay.io/prometheus` rules, 133 of 666 rewritten entries follow a prefix, and one chart (2 versions) has partial overrides.
 
+27. **`PREWARM_PLATFORMS` is off by default.** Layers of every requested platform end up in Harbor (decision 25), so the
+    filter is what saves storage. It has a price: Harbor's `ManifestListCache.push` waits 20 x 20 s for all children and
+    then pushes an index with only the ones it has, under a new digest. The original bytes stay in Redis for 7 days, so
+    the difference shows only without the upstream: other platforms fail, and the pinned index digest is unknown. An
+    index entry without a platform is requested, since it may be what a node pulls. An index with none of the platforms
+    is a failure, because reporting it as warmed would hide a wrong filter.
+
 ## Memory check (2026-12-20)
 
 `hack/replay` is the load rig of the blob-store OOM analysis (`hack/README.md`): it replays registry requests from an
