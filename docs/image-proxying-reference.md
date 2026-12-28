@@ -832,8 +832,9 @@ service is on another host, as with Docker Hub, therefore cannot be used: pre-wa
 
 With `PREWARM_PLATFORMS` Harbor gets the index of an image but not all platform manifests it lists. Harbor waits up to
 400 s for the missing ones and then stores a trimmed index that lists only the platforms it has. The trimmed index has
-another digest than the one upstream. (Read from `src/controller/proxy` of goharbor/harbor at `d6fb13fa7a`, not
-measured.)
+another digest than the one upstream. (Measured on Harbor 2.17 with `linux/amd64` and three images: stored after 400 s,
+and a pull by tag still got the original index. The behaviour without the upstream is read from `src/controller/proxy`
+of goharbor/harbor at `d6fb13fa7a`, not measured.)
 
 - While Harbor reaches the upstream, nothing changes for clients: they get the original index, and a platform that was
   not pre-warmed is fetched on its first pull, as without pre-warming.
