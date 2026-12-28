@@ -706,8 +706,8 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   rewritten image through its target, by tag, or by digest for a reference that has only a digest. Entries that
   name no pullable image are skipped: the value of a registry-only key, and a reference whose tag or digest is a
   template. For a
-  multi-platform image it also requests each platform manifest. Harbor stores each requested artifact in the
-  proxy cache project.
+  multi-platform image it also requests each platform manifest. Harbor stores each requested artifact with its
+  layers in the proxy cache project.
 - `PREWARM_REFERENCE` decides how a reference with both a tag and a digest, such as
   `repo:1.2@sha256:...`, is requested: `digest` (default) requests the digest, which is what a container
   runtime pulls; `tag` requests the tag; `both` requests the tag and then the digest. After the tag moved
@@ -721,8 +721,15 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   `prewarm_failures`. A tag the chart states is never changed.
 - Requests to targets on the `HARBOR_URL` host authenticate with `HARBOR_USERNAME` / `HARBOR_PASSWORD`. Requests
   to other targets are anonymous.
-- `PREWARM_BLOBS=true`: also requests the layers and config blobs, so Harbor stores the image content, not only
-  the manifests.
+- `PREWARM_BLOBS` decides how soon Harbor has the image, not whether it stores the layers. After a manifest
+  request Harbor checks every 20 s, up to 10 times, whether the config and layers are in its storage. With the
+  default `false` nobody requests them, so after about 200 s Harbor fetches the missing ones from the upstream
+  itself and only then stores the manifest; until then the project shows no artifact. With `true` the proxy requests
+  config and layers as well: the content passes through the proxy, is discarded there, and Harbor stores the artifact at its next check. An
+  index is stored once its platform manifests are, at the latest after 400 s. Either way every requested platform
+  takes its full size in Harbor's storage and is downloaded from the upstream once. A mirror other than Harbor may
+  cache only what is requested; it then needs `true` to hold the layers. (Read from `src/controller/proxy` of
+  goharbor/harbor at `d6fb13fa7a`, 2026-12-24.)
 - At most `PREWARM_CONCURRENCY` (default `4`) requests run at once. Repeated references are requested once. The
   queue is bounded; references that do not fit are dropped and counted in `prewarm_dropped`.
 - Pre-warming runs in the background. It never delays or fails a chart pull.
@@ -739,7 +746,7 @@ docker run --rm -d --name chartproxy -p 9000:9000 \
   -e HARBOR_USERNAME="$(jq -r .name robot.json)" -e HARBOR_PASSWORD="$(jq -r .secret robot.json)" \
   8gears.container-registry.com/library/helm-charts-oci-proxy:latest
 helm pull oci://localhost:9000/charts.jetstack.io/cert-manager --version 1.17.1 --plain-http
-sleep 30
+sleep 300   # Harbor stores an artifact about 200 s after the request, or within a minute with PREWARM_BLOBS=true
 curl -fs "https://harbor.example.com/api/v2.0/projects/quay-proxy/repositories?page_size=100" | jq -r '.[].name' | sort
 ```
 
@@ -1035,7 +1042,7 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `REWRITE_IMPLICIT_REGISTRY` | `true` | Rewrite references without a registry as `docker.io` (chapter 7). `false` lists them as `unmapped` with reason `implicit-registry-disabled` instead. |
 | `IMAGE_MAPPING_TTL` | `300` | Seconds the Harbor mapping is cached. |
 | `PREWARM_IMAGES` | `false` | Request rewritten image manifests through the target after a chart is served. |
-| `PREWARM_BLOBS` | `false` | Also request blobs. |
+| `PREWARM_BLOBS` | `false` | Also request config and layer blobs, so Harbor stores an image at once instead of after about 200 s ([chapter 8](#8-pre-warming-the-cache)). |
 | `PREWARM_CONCURRENCY` | `4` | Concurrent pre-warm requests, 1 to 256. |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |

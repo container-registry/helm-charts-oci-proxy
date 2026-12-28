@@ -60,7 +60,9 @@ instead of `ACCEPTANCE_TAGS`. `ACCEPTANCE_KEEP=1` keeps the scratch directories.
 
 Run on 2026-12-04 against `feat/image-proxy` with the supported layouts: 109 hermetic scenarios, 109 pass
 (703 steps). The two `@network`
-scenarios pass against the real cert-manager 1.17.1 from `charts.jetstack.io`. The `@harbor` ones were not run.
+scenarios pass against the real cert-manager 1.17.1 from `charts.jetstack.io`. The `@harbor`
+ones ran against a real Harbor on 2026-11-30, which led to corrections of the guide and the harness; the Harbor client
+and the pre-warming code changed after that run and have not been run against a real Harbor since.
 
 Changes to the specs while implementing, each because the spec contradicted the guide or the design:
 

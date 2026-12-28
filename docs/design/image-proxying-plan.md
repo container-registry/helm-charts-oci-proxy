@@ -188,7 +188,7 @@ reason). Clients ignore unknown annotations; tests and the bulk check read them.
 | `REWRITE_IMPLICIT_REGISTRY` | `true` (`false` until decision 21) | also rewrite images with no registry anywhere (implicit `docker.io`) |
 | `IMAGE_MAPPING_TTL` | `300` s | Harbor mapping cache |
 | `PREWARM_IMAGES` | `false` | warm manifests after rewrite |
-| `PREWARM_BLOBS` | `false` | also GET blobs |
+| `PREWARM_BLOBS` | `false` | also GET blobs; Harbor fetches missing layers itself after about 200 s, so this changes when an image is stored, not whether |
 | `PREWARM_CONCURRENCY` | `4` | worker pool |
 | `PREWARM_REFERENCE` | `digest` | `tag`, `digest` or `both` for a reference with tag and digest (Decision 10) |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | milestone 7, Harbor admin required |
@@ -491,6 +491,12 @@ Decision 21 changed it.
     is copied unread. Helm never loads it, so a lock that does not parse, exceeds a limit or makes the code panic is
     served as published with a log line and does not cost the chart its rewritten values. The proxy never creates one:
     it would have to resolve digests upstream. Bytes on a blob GET come from the stored splices, as for the other files.
+
+25. **Guide corrections.** The guide said that the reported tag is the rendered one (decision 22) and that without
+    `PREWARM_BLOBS` Harbor stores only manifests. In `ManifestCache.CacheContent` (`src/controller/proxy/manifestcache.go`,
+    the same in goharbor `d6fb13fa7a` and in the container-registry fork) Harbor waits up to 10 x 20 s for the blobs a manifest names, then
+    fetches the missing ones with `putBlobToLocal` and pushes the manifest. `PREWARM_BLOBS=false` therefore costs the
+    same storage and upstream traffic and only delays the artifact; platforms are what a filter could save.
 
 ## Memory check (2026-12-20)
 
