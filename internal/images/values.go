@@ -152,6 +152,8 @@ type scanner struct {
 	// the string that names the image of each finding, both for Finding.At.
 	items map[*yaml.Node]sequenceItem
 	names map[int]nameKey
+	// repeated are the nodes that are an item of more than one sequence.
+	repeated map[*yaml.Node]bool
 }
 
 type sequenceItem struct {
@@ -205,7 +207,7 @@ func newScanner(ctx context.Context, body []byte, dir string, opt Options) *scan
 	return &scanner{ctx: ctx, text: newSource(body), dir: dir, opt: opt,
 		visited: map[*yaml.Node]bool{}, fields: map[*yaml.Node]map[string]*yaml.Node{},
 		parents: map[*yaml.Node][]parentKey{}, paths: map[*yaml.Node][]string{}, nodes: map[int]*yaml.Node{},
-		items: map[*yaml.Node]sequenceItem{}, names: map[int]nameKey{}, readersOf: map[*yaml.Node][]int{}}
+		items: map[*yaml.Node]sequenceItem{}, names: map[int]nameKey{}, repeated: map[*yaml.Node]bool{}, readersOf: map[*yaml.Node][]int{}}
 }
 
 // maxKeyDepth bounds the keys of a key path. Real values nest a few dozen
@@ -377,6 +379,8 @@ func (s *scanner) walk(n *yaml.Node, key string, parent *yaml.Node) {
 			if r := resolve(c); r != nil && r.Kind != yaml.ScalarNode {
 				if _, seen := s.items[r]; !seen {
 					s.items[r] = sequenceItem{sequence: n, index: i}
+				} else {
+					s.repeated[r] = true
 				}
 			}
 			s.walk(c, "", n)
@@ -714,6 +718,7 @@ func (s *scanner) finish() {
 		}
 	}
 	s.reportPaths()
+	s.components()
 	seen := map[string]bool{}
 	for _, n := range s.registryMaps {
 		for _, p := range s.keyPaths(n) {

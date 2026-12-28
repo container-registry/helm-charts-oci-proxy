@@ -22,6 +22,7 @@ Feature: 12. Configuration reference
       | PREWARM_CONCURRENCY        | 0         |
       | PREWARM_REFERENCE          | latest    |
       | PREWARM_PLATFORMS          | amd64     |
+      | PREWARM_SKIP_DISABLED      | maybe     |
       | AUTO_PROVISION_PROXY_CACHE | maybe     |
 
   Scenario: Every invalid variable is reported, not only the first
@@ -44,6 +45,7 @@ Feature: 12. Configuration reference
       | PREWARM_CONCURRENCY        |  |
       | PREWARM_REFERENCE          |  |
       | PREWARM_PLATFORMS          |  |
+      | PREWARM_SKIP_DISABLED      |  |
       | AUTO_PROVISION_PROXY_CACHE |  |
     And I fetch the manifest of "charts.jetstack.io/cert-manager" version "1.17.1"
     Then the chart layer is byte for byte the upstream archive

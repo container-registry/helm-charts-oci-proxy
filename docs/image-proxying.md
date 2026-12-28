@@ -783,6 +783,12 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
   requested; empty (default) requests all. An entry without a variant matches every variant (`linux/arm` matches
   `linux/arm/v7`), attestations are skipped, and an image without an index is always requested. An image with none of
   the platforms counts as failed. Read [what Harbor stores then](#platforms-harbor-does-not-have) first.
+- `PREWARM_SKIP_DISABLED=true` leaves out images that `values.yaml` has only under maps with `enabled: false`, at any
+  level above the image. The default `false` requests them, so that enabling a component later finds its image in the
+  cache. It changes nothing about rewriting or the annotations. Only the literal `false` in the same file counts:
+  `"false"`, `no` or another key such as `create` do not, and neither does a parent chart that switches a subchart off
+  with `<name>.enabled: false`. An image that another place uses without such a map is requested, and so is one that
+  only `Chart.yaml` or `Images.lock` name.
 - At most `PREWARM_CONCURRENCY` (default `4`) requests run at once. Repeated references are requested once. The
   queue is bounded; references that do not fit are dropped and counted in `prewarm_dropped`.
 - Pre-warming runs in the background. It never delays or fails a chart pull.
@@ -1114,6 +1120,7 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `PREWARM_BLOBS` | `false` | Also request config and layer blobs, so Harbor stores an image at its next check, within about 20 s, instead of after about 200 s ([chapter 8](#8-pre-warming-the-cache)). |
 | `PREWARM_CONCURRENCY` | `4` | Concurrent pre-warm requests, 1 to 256. |
 | `PREWARM_PLATFORMS` | empty | Platforms of a multi-platform image to request, comma-separated `<os>/<architecture>[/<variant>]`; empty requests all. Harbor then stores a trimmed index ([chapter 8](#platforms-harbor-does-not-have)). |
+| `PREWARM_SKIP_DISABLED` | `false` | Do not request images that `values.yaml` has only under maps with `enabled: false`. |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
 | `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |
 | `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses, single-label hosts and names outside an ICANN top-level domain additionally need `ALLOW_PRIVATE_NETWORKS=true`; non-ASCII hosts are always refused. |

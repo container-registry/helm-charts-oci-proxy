@@ -38,6 +38,16 @@ const (
 	ReasonPrefixRule = "prefix-rule"
 )
 
+// Component is the state of the component an image belongs to.
+type Component int
+
+const (
+	// ComponentUnknown is an image found outside values.yaml.
+	ComponentUnknown Component = iota
+	ComponentEnabled
+	ComponentDisabled
+)
+
 // Finding is one image reference found in a chart, rewritten or not. Its
 // reported form is completed by Resolve, because a reference without a tag is
 // reported with the appVersion of its chart, which a packager may place after
@@ -79,6 +89,9 @@ type Finding struct {
 	// the image, also inside sequences, such as sidecars[0].image. Empty for a
 	// finding outside values.yaml.
 	At []string
+	// Component tells whether values.yaml has the image under a map that is
+	// switched off.
+	Component Component
 	// Implied marks a reference rewritten with an implied docker.io.
 	Implied bool
 	// Coupled marks a rewritten map whose registry key alone does not decide
@@ -123,6 +136,9 @@ type Rewritten struct {
 	// from a registry-only key, or a repository whose tag or digest is a
 	// template. It is reported but not pre-warmed.
 	Partial bool `json:"-"`
+	// Disabled marks an image that values.yaml has only under maps whose
+	// enabled key is false. It is rewritten and reported like any other.
+	Disabled bool `json:"-"`
 }
 
 // Unmapped is an entry of the unmapped annotation.
@@ -187,6 +203,7 @@ func Resolve(findings []Finding, appVersion func(dir string) string) Report {
 	var r Report
 	var paths pathBudget
 	seen := map[key]int{}
+	enabled := map[int]bool{}
 	for _, f := range findings {
 		suffix, assumed := f.Suffix, false
 		if f.NeedsAppVersion {
@@ -218,6 +235,8 @@ func Resolve(findings []Finding, appVersion func(dir string) string) Report {
 		}
 		e := &r.Rewritten[i]
 		e.TagAssumed = e.TagAssumed && assumed
+		enabled[i] = enabled[i] || f.Component == ComponentEnabled
+		e.Disabled = !enabled[i] && (e.Disabled || f.Component == ComponentDisabled)
 		paths.add(&e.Paths, f)
 	}
 	return r

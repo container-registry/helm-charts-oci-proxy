@@ -150,6 +150,25 @@ Feature: 8. Pre-warming the cache
     When I pull "charts.example.com/fixtures/assumed-tag" version "0.1.0" through the proxy
     Then after 3 seconds the static mirror received a GET for exactly 2 platform manifests of "k8s-proxy/metrics-server/metrics-server:0.9.0"
 
+  Scenario Outline: Images of disabled components, with PREWARM_SKIP_DISABLED=<skip>
+    Given the static mirror "mirror.example.com" can serve these images:
+      | repository               | tag | platforms |
+      | quay-proxy/org/app       | 1   | 1         |
+      | quay-proxy/org/exporter  | 2   | 1         |
+    And the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=quay.io=mirror.example.com/quay-proxy PREWARM_IMAGES=true PREWARM_SKIP_DISABLED=<skip>
+    When I pull "charts.example.com/fixtures/disabled" version "0.1.0" through the proxy
+    Then the pulled chart's "values.yaml" contains the line "image: mirror.example.com/quay-proxy/org/exporter:2"
+    And within 10 seconds the static mirror received GET requests for:
+      """
+      /v2/quay-proxy/org/app/manifests/1
+      """
+    And after 2 seconds the static mirror received exactly <requests> GET requests for "/v2/quay-proxy/org/exporter/manifests/2"
+
+    Examples:
+      | skip  | requests |
+      | false | 1        |
+      | true  | 0        |
+
   Scenario: A tag assumed from appVersion is requested with the other "v" form when it does not exist
     Given the static mirror "mirror.example.com" can serve these images:
       | repository                              | tag    | platforms |

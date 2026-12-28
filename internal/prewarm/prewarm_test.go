@@ -526,3 +526,18 @@ func TestPrewarmNestedIndexDepthAndSharedChildren(t *testing.T) {
 		t.Errorf("index nested %d levels: %v, want a depth error", maxIndexDepth+1, err)
 	}
 }
+
+func TestPrewarmSkipsDisabledComponents(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		reg, host := newTestRegistry(t)
+		seedImage(t, host+"/proxy/on:1", 1)
+		seedImage(t, host+"/proxy/off:1", 1)
+		reg.reset()
+		p := New(t.Context(), Config{Concurrency: 1, SkipDisabled: skip, Log: log.New(io.Discard, "", 0)})
+		p.Enqueue([]images.Rewritten{{To: host + "/proxy/off:1", Disabled: true}, {To: host + "/proxy/on:1"}})
+		waitFor(t, "the enabled image", func() bool { return contains(reg.requests(), "GET /v2/proxy/on/manifests/1") })
+		if got := contains(reg.requests(), "GET /v2/proxy/off/manifests/1"); got == skip {
+			t.Errorf("SkipDisabled=%v: disabled image requested: %v", skip, got)
+		}
+	}
+}

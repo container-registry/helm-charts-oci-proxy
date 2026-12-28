@@ -523,6 +523,13 @@ Decision 21 changed it.
     index entry without a platform is requested, since it may be what a node pulls. An index with none of the platforms
     is a failure, because reporting it as warmed would hide a wrong filter.
 
+28. **`PREWARM_SKIP_DISABLED` concerns pre-warming only.** The table above rejects an `enabled`-aware walk for rewriting,
+    because a component enabled later would pull from the upstream; that stays. For the cache the cost of a wrong guess
+    is a slower first pull, so it is an opt-in. In doubt an image counts as enabled: a second use through an alias, a
+    map merged with `<<`, any value but the literal `false`. The `images` annotation and `Images.lock` list the images of
+    all components and do not make one count as enabled. A subchart switched off by its parent is not detected: that
+    needs the `condition` and `tags` of the dependency and is left out until someone asks for it.
+
 ## Memory check (2026-12-20)
 
 `hack/replay` is the load rig of the blob-store OOM analysis (`hack/README.md`): it replays registry requests from an

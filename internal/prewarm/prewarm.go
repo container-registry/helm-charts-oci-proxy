@@ -71,6 +71,8 @@ type Config struct {
 	// Platforms limits which platform manifests of an index are requested;
 	// empty means all.
 	Platforms []Platform
+	// SkipDisabled leaves out images of components that are switched off.
+	SkipDisabled bool
 	// Registry returns how to reach a target registry host: its credentials
 	// and whether it speaks plain HTTP.
 	Registry func(host string) (auth authn.Authenticator, insecure bool)
@@ -106,14 +108,15 @@ func New(ctx context.Context, cfg Config) *Prewarmer {
 	return p
 }
 
-// Enqueue queues references that are not partial, queued or recently warmed
-// already. It never blocks; a reference that does not fit is dropped and counted.
+// Enqueue queues references that are not partial, left out by SkipDisabled,
+// queued or recently warmed already. It never blocks; a reference that does
+// not fit is dropped and counted.
 func (p *Prewarmer) Enqueue(refs []images.Rewritten) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
 	for _, r := range refs {
-		if r.Partial || p.pending[r.To] || now.Sub(p.warmed[r.To]) < warmedFor {
+		if r.Partial || p.cfg.SkipDisabled && r.Disabled || p.pending[r.To] || now.Sub(p.warmed[r.To]) < warmedFor {
 			continue
 		}
 		select {

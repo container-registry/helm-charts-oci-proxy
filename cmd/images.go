@@ -30,6 +30,7 @@ type imageConfig struct {
 	prewarmConcurrency int
 	prewarmReference   prewarm.Reference
 	prewarmPlatforms   []prewarm.Platform
+	skipDisabled       bool
 	autoProvision      bool
 	provisionHosts     []string
 	// allowPrivate is ALLOW_PRIVATE_NETWORKS.
@@ -49,6 +50,7 @@ func readImageConfig(r *envReader) imageConfig {
 		prewarm:            r.bool("PREWARM_IMAGES", false),
 		prewarmBlobs:       r.bool("PREWARM_BLOBS", false),
 		prewarmConcurrency: r.int("PREWARM_CONCURRENCY", 4, 1, maxPrewarmConcurrency),
+		skipDisabled:       r.bool("PREWARM_SKIP_DISABLED", false),
 		autoProvision:      r.bool("AUTO_PROVISION_PROXY_CACHE", false),
 	}
 	ref, rerr := prewarm.ParseReference(r.str("PREWARM_REFERENCE", string(prewarm.ReferenceDigest)))
@@ -110,7 +112,7 @@ func (c imageConfig) build(ctx context.Context, log harbor.Logger) (*manifest.Im
 	ic.Source = sources
 	if c.prewarm {
 		ic.Prewarm = prewarm.New(ctx, prewarm.Config{
-			Concurrency: c.prewarmConcurrency, Blobs: c.prewarmBlobs, Reference: c.prewarmReference, Platforms: c.prewarmPlatforms, Log: log,
+			Concurrency: c.prewarmConcurrency, Blobs: c.prewarmBlobs, Reference: c.prewarmReference, Platforms: c.prewarmPlatforms, SkipDisabled: c.skipDisabled, Log: log,
 			Registry: registryAccess(hc),
 		})
 	}
