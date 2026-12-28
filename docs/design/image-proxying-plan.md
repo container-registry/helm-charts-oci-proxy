@@ -618,9 +618,11 @@ Code review rework (2026-12-28):
   before, 0.04 s now, and the `global` variant fails the budget in 0.3 s.
 - **Registries from another chart, bounded.** Decision 20's search looked through every subchart for each implied
   finding: 20000 subcharts with one finding each took 9.8 s, and aliases multiplied the paths at every level of a
-  chain (12 levels of 3 aliases: 1.6 s, growing fourfold per level). Subcharts are now indexed by parent and values
-  key, registry paths by set, and every step is charged to the same work budget and checks the context: 20000
-  subcharts take 0.04 s, a 40-level alias chain fails the budget in 0.15 s and the chart is served with its images
+  chain (12 levels of 3 aliases: 1.6 s, growing fourfold per level). Subcharts are now indexed by parent and
+  dependency name, aliases are resolved to names through each Chart.yaml (keys stored per subchart made 5000
+  subcharts sharing a name with 5000 aliases allocate 5.9 GB), registry paths are held in sets, and every search
+  step is charged to the same work budget and checks the context: 20000 subcharts take 0.04 s, the shared aliases
+  under 10 ms, and a 40-level alias chain fails the budget in 0.15 s, so the chart is served with its images
   unchanged.
 - **Merge keys in Helm's order.** sigs.k8s.io/yaml applies the pairs of a mapping in document order: a later key or
   `<<` overrides an earlier one, and of a `<<` list the earlier entries win. Own keys used to win, so

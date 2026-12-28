@@ -51,32 +51,12 @@ func (r *rewriteResult) recordChartYAML(dir string, data []byte) {
 	}
 }
 
-// subchart is a chart in the charts directory of another, with the keys of
-// the parent's values Helm passes to it.
+// subchart is a chart in the charts directory of another, with the name of
+// the dependency the parent's values pass keys to.
 type subchart struct {
-	dir, parent string
-	keys        []string
+	dir, parent, name string
 	// archive marks a charts/*.tgz subchart, whose values are not read.
 	archive bool
-}
-
-// subcharts returns the subcharts of every recorded chart directory.
-func (r *rewriteResult) subcharts() []subchart {
-	var out []subchart
-	for _, dir := range slices.Sorted(maps.Keys(r.layouts)) {
-		l := r.layouts[dir]
-		if parent, base, ok := splitSubchart(dir); ok && r.layouts[parent] != nil {
-			name := l.name
-			if name == "" {
-				name = base
-			}
-			out = append(out, subchart{dir: dir, parent: parent, keys: r.layouts[parent].keys(name)})
-		}
-		for _, n := range l.nested {
-			out = append(out, subchart{parent: dir, keys: l.keys(archiveChartName(n)), archive: true})
-		}
-	}
-	return out
 }
 
 // keys returns the values keys of the dependency name: the name and its
@@ -115,7 +95,10 @@ func archiveChartName(file string) string {
 // chart-wide registry of the subchart or a global one of a parent, or a
 // subchart archive whose values are not read.
 func (r *rewriteResult) composedRegistries(ctx context.Context) (map[string]bool, error) {
-	c := r.composedIndex(ctx)
+	c, err := r.composedIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]bool{}
 	for _, f := range r.values {
 		if !f.Implied {
@@ -141,55 +124,77 @@ func (r *rewriteResult) composedRegistries(ctx context.Context) (map[string]bool
 }
 
 // composedIndex holds the subcharts and registry key paths of an archive
-// indexed for composedRegistries.
+// indexed for composedRegistries. Its size is linear in the archive: keys are
+// resolved to dependency names through the aliases of each Chart.yaml, never
+// stored per subchart, since subcharts sharing a name share their aliases.
 type composedIndex struct {
 	r *rewriteResult
 	w *annotationWork
-	// children maps a chart directory and a values key of it to the
-	// subcharts Helm passes that key's values to.
+	// children maps a chart directory and a dependency name to its
+	// subcharts of that name.
 	children map[string]map[string][]subchart
+	// named maps a chart directory and an alias to the dependency names
+	// that have it.
+	named map[string]map[string][]string
 	// parent is the subchart entry of a chart directory that is not an
 	// archive.
 	parent     map[string]subchart
 	registries map[string]map[string]bool
 }
 
-func (r *rewriteResult) composedIndex(ctx context.Context) composedIndex {
+func (r *rewriteResult) composedIndex(ctx context.Context) (composedIndex, error) {
 	c := composedIndex{
 		r:          r,
 		w:          &annotationWork{ctx: ctx, what: "finding registries of other charts"},
 		children:   map[string]map[string][]subchart{},
+		named:      map[string]map[string][]string{},
 		parent:     map[string]subchart{},
 		registries: map[string]map[string]bool{},
 	}
-	for _, s := range r.subcharts() {
-		byKey := c.children[s.parent]
-		if byKey == nil {
-			byKey = map[string][]subchart{}
-			c.children[s.parent] = byKey
+	add := func(s subchart) {
+		byName := c.children[s.parent]
+		if byName == nil {
+			byName = map[string][]subchart{}
+			c.children[s.parent] = byName
 		}
-		for _, k := range s.keys {
-			byKey[k] = append(byKey[k], s)
-		}
+		byName[s.name] = append(byName[s.name], s)
 		if !s.archive {
 			c.parent[s.dir] = s
 		}
 	}
 	for dir, l := range r.layouts {
+		for name, aliases := range l.aliases {
+			for _, a := range aliases {
+				if c.named[dir] == nil {
+					c.named[dir] = map[string][]string{}
+				}
+				c.named[dir][a] = append(c.named[dir][a], name)
+			}
+		}
+		if parent, base, ok := splitSubchart(dir); ok && r.layouts[parent] != nil {
+			name := l.name
+			if name == "" {
+				name = base
+			}
+			add(subchart{dir: dir, parent: parent, name: name})
+		}
+		for _, n := range l.nested {
+			add(subchart{parent: dir, name: archiveChartName(n), archive: true})
+		}
 		set := make(map[string]bool, len(l.values.Registries))
 		for _, p := range l.values.Registries {
 			set[p] = true
 		}
 		c.registries[dir] = set
 	}
-	return c
+	return c, ctx.Err()
 }
 
 // below reports whether a subchart of dir gives the image map at values
 // path p of dir a registry.
 func (c composedIndex) below(dir, p string) (bool, error) {
-	byKey := c.children[dir]
-	if byKey == nil {
+	byName := c.children[dir]
+	if byName == nil {
 		return false, nil
 	}
 	// A key is a prefix of p ending before a dot; looking up each such
@@ -198,22 +203,24 @@ func (c composedIndex) below(dir, p string) (bool, error) {
 		if p[i] != '.' {
 			continue
 		}
-		if err := c.w.spend(annotationStepCost + i); err != nil {
-			return false, err
-		}
-		rest := p[i+1:]
-		for _, s := range byKey[p[:i]] {
-			if s.archive {
-				return true, nil
-			}
-			if err := c.w.spend(annotationStepCost); err != nil {
+		k, rest := p[:i], p[i+1:]
+		for _, name := range append([]string{k}, c.named[dir][k]...) {
+			if err := c.w.spend(annotationStepCost + i); err != nil {
 				return false, err
 			}
-			if c.r.layouts[s.dir].values.ChartRegistry || c.registries[s.dir][rest] {
-				return true, nil
-			}
-			if found, err := c.below(s.dir, rest); found || err != nil {
-				return found, err
+			for _, s := range byName[name] {
+				if s.archive {
+					return true, nil
+				}
+				if err := c.w.spend(annotationStepCost); err != nil {
+					return false, err
+				}
+				if c.r.layouts[s.dir].values.ChartRegistry || c.registries[s.dir][rest] {
+					return true, nil
+				}
+				if found, err := c.below(s.dir, rest); found || err != nil {
+					return found, err
+				}
 			}
 		}
 	}
@@ -227,11 +234,11 @@ func (c composedIndex) above(dir, p string) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	v := c.r.layouts[s.parent].values
-	if v.GlobalRegistry {
+	pl := c.r.layouts[s.parent]
+	if pl.values.GlobalRegistry {
 		return true, nil
 	}
-	for _, k := range s.keys {
+	for _, k := range append([]string{s.name}, pl.aliases[s.name]...) {
 		pp := k + "." + p
 		// Aliases multiply the paths at every level.
 		if err := c.w.spend(annotationStepCost + len(pp)); err != nil {

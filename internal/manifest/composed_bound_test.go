@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -78,5 +79,43 @@ func TestComposedRegistries_StopsWithContext(t *testing.T) {
 	cancel()
 	if _, err := r.composedRegistries(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled, got %v", err)
+	}
+}
+
+// Subcharts sharing a name each get every alias the parent gives that name;
+// storing the keys per subchart would take the product of both counts.
+func TestComposedRegistries_SharedAliasesStayLinear(t *testing.T) {
+	const n = 5000
+	var al []string
+	for i := range n {
+		al = append(al, fmt.Sprintf("alias%d", i))
+	}
+	r := rewriteResult{layouts: map[string]*chartLayout{"c": {aliases: map[string][]string{"a": al}}}}
+	for i := range n {
+		r.layouts[fmt.Sprintf("c/charts/s%d", i)] = &chartLayout{name: "a"}
+	}
+	r.layouts["c/charts/s7"].values.Registries = []string{"image"}
+	r.values = []images.Finding{
+		{Dir: "c", Implied: true, Paths: []string{"x.image"}},
+		{Dir: "c", Implied: true, Paths: []string{"alias9.image"}},
+	}
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	keys, err := r.composedRegistries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(start)
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+	if want := images.ComposedKey("c", "alias9.image"); len(keys) != 1 || !keys[want] {
+		t.Errorf("got %v, want only %s", keys, want)
+	}
+	if took > 2*time.Second*raceSlowdown {
+		t.Errorf("took %v", took)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 64<<20 {
+		t.Errorf("allocated %d MiB", alloc>>20)
 	}
 }
