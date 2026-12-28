@@ -57,7 +57,11 @@ func TestDisabledComponents_ListedInChartYAML(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, fs := range [][]Finding{append(append([]Finding{}, fromChart...), fromValues...), append(append([]Finding{}, fromValues...), fromChart...)} {
-		for _, r := range Resolve(fs, func(string) string { return "" }).Rewritten {
+		rewritten := Resolve(fs, func(string) string { return "" }).Rewritten
+		if len(rewritten) != 2 {
+			t.Errorf("rewritten %+v, want the image of both files and the one only Chart.yaml names", rewritten)
+		}
+		for _, r := range rewritten {
 			if want := r.From == "quay.io/x/y:1"; r.Disabled != want {
 				t.Errorf("%s disabled %v, want %v", r.From, r.Disabled, want)
 			}

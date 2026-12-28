@@ -807,6 +807,7 @@ here stops the start, as does a host that no target uses. In Kubernetes the pass
 ```yaml
 app:
   env_vars:
+    REWRITE_IMAGES: true
     IMAGE_MIRRORS: quay.io=mirror.example.com/quay
     PREWARM_IMAGES: true
     PREWARM_REGISTRY: mirror.example.com
