@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.1.1...v2.2.0) (2026-12-28)
+
+
+### Features
+
+* publish armv7 builds and switch to a distroless base image ([#147](https://github.com/container-registry/helm-charts-oci-proxy/issues/147)) ([cb64a94](https://github.com/container-registry/helm-charts-oci-proxy/commit/cb64a94d0f7f8402513be383f0da24527a882293))
+
 ## [2.1.1](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.1.0...v2.1.1) (2026-12-28)
 
 
