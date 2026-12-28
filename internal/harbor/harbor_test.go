@@ -439,9 +439,9 @@ func TestProvisionerNormalizesHosts(t *testing.T) {
 	f, c := newFake(t)
 	p := NewProvisioner(t.Context(), c, nil, ProvisionConfig{Allow: []string{"quay.io"}}, &lineLog{})
 	p.Provision(unmappedHosts("QUAY.IO.", "quay.io"))
-	got := waitPosts(t, f, 2)
+	waitPosts(t, f, 2)
 	time.Sleep(100 * time.Millisecond)
-	if got = posts(f); len(got) != 2 || !strings.Contains(got[0], `"name":"auto-quay-io"`) || !strings.Contains(got[0], `"url":"https://quay.io"`) {
+	if got := posts(f); len(got) != 2 || !strings.Contains(got[0], `"name":"auto-quay-io"`) || !strings.Contains(got[0], `"url":"https://quay.io"`) {
 		t.Errorf("posts %v", got)
 	}
 }

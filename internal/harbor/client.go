@@ -223,7 +223,7 @@ func Slug(host string) string {
 	}
 	sum := sha256.Sum256([]byte(host))
 	h := hex.EncodeToString(sum[:4])
-	words := strings.FieldsFunc(host, func(r rune) bool { return !('a' <= r && r <= 'z' || '0' <= r && r <= '9') })
+	words := strings.FieldsFunc(host, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') })
 	base := strings.Join(words, "-")
 	if n := maxSlug - len(h) - 1; len(base) > n {
 		base = strings.TrimRight(base[:n], "-")
