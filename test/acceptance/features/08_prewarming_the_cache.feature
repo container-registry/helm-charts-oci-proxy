@@ -152,6 +152,20 @@ Feature: 8. Pre-warming the cache
     Then within 10 seconds the static mirror received GET requests for the blobs of "k8s-proxy/metrics-server/metrics-server:0.9.0"
     And the log contains no "mirror-secret"
 
+  Scenario Outline: A mirror that limits requests with Retry-After: <seconds>
+    Given the static mirror "mirror.example.com" can serve these images:
+      | repository                              | tag    | platforms |
+      | k8s-proxy/metrics-server/metrics-server | 0.9.0  | 1         |
+    And the static mirror answers the next 1 request with 429 and "Retry-After: <seconds>"
+    And the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=registry.k8s.io=mirror.example.com/k8s-proxy PREWARM_IMAGES=true
+    When I pull "charts.example.com/fixtures/assumed-tag" version "0.1.0" through the proxy
+    Then after 5 seconds the static mirror received exactly <requests> GET requests for "/v2/k8s-proxy/metrics-server/metrics-server/manifests/0.9.0"
+
+    Examples:
+      | seconds | requests |
+      | 2       | 2        |
+      | 3600    | 1        |
+
   Scenario: PREWARM_PLATFORMS limits the platform manifests that are requested
     Given the static mirror "mirror.example.com" can serve these images:
       | repository                              | tag    | platforms |

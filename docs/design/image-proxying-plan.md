@@ -538,6 +538,11 @@ Decision 21 changed it.
     someone needs it. Requests to Harbor are unchanged: its token service follows Harbor's external URL, which may differ
     from `HARBOR_URL`. Several private mirrors would need a list or a Docker config file and are left out.
 
+30. **`Retry-After` is honoured up to 60 s.** go-containerregistry repeats 429 and 503 after 1 s and 3 s whatever the
+    header says. Both statuses are now handled in one place, below it, with the same number of requests (3), so the two
+    do not multiply. A longer wait would block a worker for an image that the next chart preparation names again
+    anyway. The limit is known per image, not per host: another image still sends its first request.
+
 ## Memory check (2026-12-20)
 
 `hack/replay` is the load rig of the blob-store OOM analysis (`hack/README.md`): it replays registry requests from an

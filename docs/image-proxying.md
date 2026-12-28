@@ -795,6 +795,10 @@ access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pul
 - Every preparation of a chart, including the one after `MANIFEST_CACHE_TTL` expired, hands its rewritten
   references over. A reference that failed is requested again the next time; one that was warmed is not requested
   again for 10 minutes. A platform that fails does not stop the other platforms of an index.
+- A request answered 429 or 503 is sent up to 3 times, after the time in `Retry-After` and at least 1 s and 3 s. When
+  the registry asks for more than 60 s, the image fails at once, the rest of it is not requested from that host, and
+  it is tried again with the next preparation of the chart. A waiting image occupies one of the
+  `PREWARM_CONCURRENCY` workers, for at most 10 minutes.
 
 ### A private mirror that is not Harbor
 

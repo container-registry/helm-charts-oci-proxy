@@ -35,6 +35,8 @@ type testRegistry struct {
 	notFound map[string]bool
 	// status paths are answered with that status and still recorded.
 	status map[string]int
+	// retryAfter is the Retry-After header of a status answer.
+	retryAfter string
 
 	mu       sync.Mutex
 	reqs     []string
@@ -57,6 +59,9 @@ func (r *testRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mu.Unlock()
 	time.Sleep(r.delay)
 	if s := r.status[req.URL.Path]; s != 0 {
+		if r.retryAfter != "" {
+			w.Header().Set("Retry-After", r.retryAfter)
+		}
 		w.WriteHeader(s)
 	} else if r.notFound[req.URL.Path] {
 		w.WriteHeader(http.StatusNotFound)

@@ -239,7 +239,8 @@ func (p *Prewarmer) warm(ctx context.Context, r images.Rewritten) error {
 	if access.SameHost {
 		rt = sameHostTransport{host: host, next: rt}
 	}
-	puller, err := remote.NewPuller(remote.WithTransport(rt), remote.WithAuth(access.Auth), remote.WithUserAgent("helm-charts-oci-proxy"))
+	puller, err := remote.NewPuller(remote.WithTransport(newThrottleTransport(rt)), remote.WithRetryStatusCodes(retryStatusCodes...),
+		remote.WithAuth(access.Auth), remote.WithUserAgent("helm-charts-oci-proxy"))
 	if err != nil {
 		return err
 	}
