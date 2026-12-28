@@ -6,8 +6,8 @@ tests:
   - it: should sleep in preStop and size the grace period by default
     asserts:
       - equal:
-          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
-          value: ["sleep", "5"]
+          path: spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds
+          value: 5
       - equal:
           path: spec.template.spec.terminationGracePeriodSeconds
           value: 35
@@ -26,8 +26,8 @@ tests:
           path: spec.template.spec.terminationGracePeriodSeconds
           value: 65
       - equal:
-          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
-          value: ["sleep", "10"]
+          path: spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds
+          value: 10
 
   - it: should use the proxy default when SHUTDOWN_TIMEOUT is empty
     set:
