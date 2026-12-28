@@ -471,6 +471,16 @@ Decision 21 changed it.
     tag is never varied. `kubectl` gets no special case: the cluster version is unknown, both forms answer 404, and the
     log says that the tag was assumed. The rewritten chart does not change.
 
+23. **Entries say where in `values.yaml` a reference was found**, in an additive `paths` field; `from`, `to` and
+    `reason` are unchanged. A path points at the string that names the image (`thanosImage.repository`), one rule for
+    every layout, so it is never empty for a top-level image and can be used with `--set`. A subchart's path starts with
+    its directory (`charts/grafana:image.repository`), which is what the proxy knows for certain: the values key a
+    parent uses is the dependency's name or alias, and several aliases can share one directory. Paths are not part of
+    an entry's identity: a reference in several places stays one entry with the paths merged in the order found.
+    A chart author controls keys and repetitions, so an entry has at most 8 paths, a path at most 256 bytes, and all
+    paths of a chart at most 64 KiB of JSON (kube-prometheus-stack needs about 1 KB); registries refuse
+    manifests of a few MiB. Paths beyond a bound are dropped, not entries, and computing them never fails a rewrite.
+
 ## Memory check (2026-12-20)
 
 `hack/replay` is the load rig of the blob-store OOM analysis (`hack/README.md`): it replays registry requests from an

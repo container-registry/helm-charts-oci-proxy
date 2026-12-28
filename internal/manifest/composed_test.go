@@ -213,7 +213,7 @@ func TestImages_RegistryFromAnotherChart(t *testing.T) {
 				}
 			}
 			for _, u := range tt.unmapped {
-				if !slices.Contains(unmapped, u) {
+				if !slices.ContainsFunc(unmapped, func(g images.Unmapped) bool { return g.From == u.From && g.Reason == u.Reason }) {
 					t.Errorf("unmapped %+v lacks %+v", unmapped, u)
 				}
 			}

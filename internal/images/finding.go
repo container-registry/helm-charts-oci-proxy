@@ -1,6 +1,10 @@
 package images
 
-import "strings"
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+)
 
 // Reasons a reference is listed as unmapped.
 const (
@@ -62,6 +66,10 @@ type Finding struct {
 	// string of a reference found by its key, in values.yaml: one per alias
 	// that uses it, none inside sequences.
 	Paths []string
+	// At are the key paths reported to the operator: of the string that names
+	// the image, also inside sequences, such as sidecars[0].image. Empty for a
+	// finding outside values.yaml.
+	At []string
 	// Implied marks a reference rewritten with an implied docker.io.
 	Implied bool
 }
@@ -92,6 +100,10 @@ type Rewritten struct {
 	To   string `json:"to"`
 	// TagAssumed marks a tag no value states: it is the chart's appVersion.
 	TagAssumed bool `json:"tagAssumed,omitempty"`
+	// Paths are the places in values.yaml the reference was found at, a
+	// subchart's with its directory in front: "charts/grafana:image.repository".
+	// They are bounded, see maxReportPaths.
+	Paths []string `json:"paths,omitempty"`
 	// Partial marks an entry that is not a pullable reference: a registry
 	// from a registry-only key, or a repository whose tag or digest is a
 	// template. It is reported but not pre-warmed.
@@ -102,8 +114,9 @@ type Rewritten struct {
 type Unmapped struct {
 	From   string `json:"from"`
 	Reason string `json:"reason"`
-	// TagAssumed is as in Rewritten.
-	TagAssumed bool `json:"tagAssumed,omitempty"`
+	// TagAssumed and Paths are as in Rewritten.
+	TagAssumed bool     `json:"tagAssumed,omitempty"`
+	Paths      []string `json:"paths,omitempty"`
 	// Host is not part of the annotation; auto-provisioning needs it.
 	Host string `json:"-"`
 }
@@ -117,13 +130,48 @@ type Report struct {
 
 func (r Report) Empty() bool { return len(r.Rewritten) == 0 && len(r.Unmapped) == 0 }
 
+// Bounds of the reported paths. A chart author controls the keys and how often
+// a reference occurs, and registries refuse manifests of a few MiB; what does
+// not fit is left out, the entry itself never is.
+const (
+	maxReportPaths     = 8
+	maxReportPathLen   = 256
+	maxReportPathBytes = 64 << 10
+)
+
+// pathBudget adds paths to entries until maxReportPathBytes of JSON is used.
+type pathBudget struct{ used int }
+
+func (b *pathBudget) add(paths *[]string, f Finding) {
+	_, sub, _ := strings.Cut(f.Dir, "/")
+	if sub != "" {
+		sub += ":"
+	}
+	for _, at := range f.At {
+		p := sub + at
+		if len(p) > maxReportPathLen || len(*paths) >= maxReportPaths || slices.Contains(*paths, p) {
+			continue
+		}
+		enc, _ := json.Marshal(p)
+		if b.used+len(enc)+1 > maxReportPathBytes {
+			continue
+		}
+		b.used += len(enc) + 1
+		*paths = append(*paths, p)
+	}
+}
+
 // Resolve turns findings into a report. appVersion returns the appVersion of
-// a chart directory. A tag is assumed only while no finding of the same
-// reference states it.
+// a chart directory. Findings of the same reference become one entry with the
+// paths of all; its tag is assumed only while none of them states it.
 func Resolve(findings []Finding, appVersion func(dir string) string) Report {
+	type key struct {
+		from, to, reason, host string
+		partial                bool
+	}
 	var r Report
-	seenR := map[Rewritten]int{}
-	seenU := map[Unmapped]int{}
+	var paths pathBudget
+	seen := map[key]int{}
 	for _, f := range findings {
 		suffix, assumed := f.Suffix, false
 		if f.NeedsAppVersion {
@@ -133,27 +181,29 @@ func Resolve(findings []Finding, appVersion func(dir string) string) Report {
 		}
 		from := f.Base + suffix
 		if f.Reason != "" {
-			key := Unmapped{From: from, Reason: f.Reason, Host: f.Host}
-			i, seen := seenU[key]
-			if !seen {
+			k := key{from: from, reason: f.Reason, host: f.Host}
+			i, ok := seen[k]
+			if !ok {
 				i = len(r.Unmapped)
-				seenU[key] = i
-				r.Unmapped = append(r.Unmapped, key)
-				r.Unmapped[i].TagAssumed = assumed
+				seen[k] = i
+				r.Unmapped = append(r.Unmapped, Unmapped{From: from, Reason: f.Reason, Host: f.Host, TagAssumed: assumed})
 			}
-			r.Unmapped[i].TagAssumed = r.Unmapped[i].TagAssumed && assumed
+			u := &r.Unmapped[i]
+			u.TagAssumed = u.TagAssumed && assumed
+			paths.add(&u.Paths, f)
 			continue
 		}
 		_, to := f.Repositories()
-		key := Rewritten{From: from, To: to + suffix, Partial: f.Partial}
-		i, seen := seenR[key]
-		if !seen {
+		k := key{from: from, to: to + suffix, partial: f.Partial}
+		i, ok := seen[k]
+		if !ok {
 			i = len(r.Rewritten)
-			seenR[key] = i
-			r.Rewritten = append(r.Rewritten, key)
-			r.Rewritten[i].TagAssumed = assumed
+			seen[k] = i
+			r.Rewritten = append(r.Rewritten, Rewritten{From: from, To: to + suffix, TagAssumed: assumed, Partial: f.Partial})
 		}
-		r.Rewritten[i].TagAssumed = r.Rewritten[i].TagAssumed && assumed
+		e := &r.Rewritten[i]
+		e.TagAssumed = e.TagAssumed && assumed
+		paths.add(&e.Paths, f)
 	}
 	return r
 }

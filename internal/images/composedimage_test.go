@@ -1,7 +1,6 @@
 package images
 
 import (
-	"slices"
 	"testing"
 )
 
@@ -73,7 +72,7 @@ func TestRegistryRepositoryAndImageKeysAreNotRewritten(t *testing.T) {
 		t.Errorf("values changed:\n%s", out)
 	}
 	want := []Unmapped{{From: "docker.io/nvidia/container-toolkit", Reason: ReasonAmbiguous}}
-	if len(rep.Rewritten) != 0 || !slices.Equal(rep.Unmapped, want) {
+	if len(rep.Rewritten) != 0 || !equalUnmapped(rep.Unmapped, want) {
 		t.Errorf("report %+v, want unmapped %+v", rep, want)
 	}
 }

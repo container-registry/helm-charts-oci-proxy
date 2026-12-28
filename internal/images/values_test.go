@@ -193,10 +193,10 @@ func TestRewriteValuesCases(t *testing.T) {
 			if out != want {
 				t.Errorf("values:\n%s\nwant:\n%s", out, want)
 			}
-			if !slices.Equal(rep.Rewritten, tt.rewritten) {
+			if !equalRewritten(rep.Rewritten, tt.rewritten) {
 				t.Errorf("rewritten %+v, want %+v", rep.Rewritten, tt.rewritten)
 			}
-			if !slices.Equal(rep.Unmapped, tt.unmapped) {
+			if !equalUnmapped(rep.Unmapped, tt.unmapped) {
 				t.Errorf("unmapped %+v, want %+v", rep.Unmapped, tt.unmapped)
 			}
 		})
@@ -219,7 +219,7 @@ merged:
 		{From: "ghcr.io/x/anchored:3", To: "harbor.example.com/ghcr-proxy/x/anchored:3"},
 		{From: "ghcr.io/x/anchored:4", To: "harbor.example.com/ghcr-proxy/x/anchored:4"},
 	}
-	if !slices.Equal(rep.Rewritten, want) {
+	if !equalRewritten(rep.Rewritten, want) {
 		t.Errorf("rewritten %+v, want %+v", rep.Rewritten, want)
 	}
 }

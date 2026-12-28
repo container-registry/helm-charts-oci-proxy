@@ -338,6 +338,15 @@ untagged `kubectl` image of kube-prometheus-stack follows the Kubernetes version
 rewrite of such an entry are certain; only its tag is not. Without the field the tag, or its absence, is what the
 chart states. When one place of a chart states the tag and another leaves it out, the entry is not marked.
 
+`paths` lists where in `values.yaml` the reference was found, as the key path of the string that names the image:
+`webhook.image.repository`, `controllerImage`, `global.imageRegistry`, `sidecars[0].image`. A path in a subchart's
+`values.yaml` starts with the subchart's directory, as in `charts/grafana:image.repository`; to override it from the
+parent chart, replace that prefix with the name or alias of the dependency: `--set grafana.image.repository=...`. A
+reference that occurs in several places is still one entry and lists them all, one per YAML alias that uses it. An
+entry has no `paths` when the reference is only in an annotation of `Chart.yaml`. An entry lists at most 8 paths, a path of more
+than 256 bytes is left out, and all paths of a chart together take at most 64 KiB; beyond that paths are dropped,
+never entries.
+
 Reasons in `unmapped`:
 
 | Reason | Meaning |
@@ -387,15 +396,20 @@ With the setup of chapter 2, the `rewritten` list contains:
 ```json
 [
   {"from": "quay.io/jetstack/cert-manager-controller:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1", "tagAssumed": true},
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1", "tagAssumed": true,
+   "paths": ["image.repository"]},
   {"from": "quay.io/jetstack/cert-manager-webhook:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-webhook:v1.17.1", "tagAssumed": true},
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-webhook:v1.17.1", "tagAssumed": true,
+   "paths": ["webhook.image.repository"]},
   {"from": "quay.io/jetstack/cert-manager-cainjector:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-cainjector:v1.17.1", "tagAssumed": true},
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-cainjector:v1.17.1", "tagAssumed": true,
+   "paths": ["cainjector.image.repository"]},
   {"from": "quay.io/jetstack/cert-manager-acmesolver:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-acmesolver:v1.17.1", "tagAssumed": true},
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-acmesolver:v1.17.1", "tagAssumed": true,
+   "paths": ["acmesolver.image.repository"]},
   {"from": "quay.io/jetstack/cert-manager-startupapicheck:v1.17.1",
-   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-startupapicheck:v1.17.1", "tagAssumed": true}
+   "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-startupapicheck:v1.17.1", "tagAssumed": true,
+   "paths": ["startupapicheck.image.repository"]}
 ]
 ```
 

@@ -140,7 +140,7 @@ func TestRewriteValues_ComposedRegistryKeepsTheReference(t *testing.T) {
 	}
 	rep := Resolve(findings, func(string) string { return "" })
 	want := Unmapped{From: "bitnamilegacy/postgresql:16.1.0-debian-11-r15", Reason: ReasonImplicitDisabled, Host: DockerHub}
-	if !slices.Contains(rep.Unmapped, want) {
+	if !slices.ContainsFunc(rep.Unmapped, func(u Unmapped) bool { return equalUnmapped([]Unmapped{u}, []Unmapped{want}) }) {
 		t.Errorf("unmapped %+v, want %+v", rep.Unmapped, want)
 	}
 }

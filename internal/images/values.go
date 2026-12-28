@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -147,6 +148,21 @@ type scanner struct {
 	// registryMaps the maps with a registry key.
 	nodes        map[int]*yaml.Node
 	registryMaps []*yaml.Node
+	// items are the first sequence a map or sequence is an item of, and names
+	// the string that names the image of each finding, both for Finding.At.
+	items map[*yaml.Node]sequenceItem
+	names map[int]nameKey
+}
+
+type sequenceItem struct {
+	sequence *yaml.Node
+	index    int
+}
+
+// nameKey is the string at key of mapping node, or node itself without a key.
+type nameKey struct {
+	node *yaml.Node
+	key  string
 }
 
 // parentKey is a mapping and the key a node is the value of; a nil mapping
@@ -189,7 +205,7 @@ func newScanner(ctx context.Context, body []byte, dir string, opt Options) *scan
 	return &scanner{ctx: ctx, text: newSource(body), dir: dir, opt: opt,
 		visited: map[*yaml.Node]bool{}, fields: map[*yaml.Node]map[string]*yaml.Node{},
 		parents: map[*yaml.Node][]parentKey{}, paths: map[*yaml.Node][]string{}, nodes: map[int]*yaml.Node{},
-		readersOf: map[*yaml.Node][]int{}}
+		items: map[*yaml.Node]sequenceItem{}, names: map[int]nameKey{}, readersOf: map[*yaml.Node][]int{}}
 }
 
 // maxKeyDepth bounds the keys of a key path. Real values nest a few dozen
@@ -239,6 +255,72 @@ func (s *scanner) keyPathsAt(n *yaml.Node, depth int) []string {
 	}
 	s.paths[n] = out
 	return out
+}
+
+// reportPaths sets At of every finding. The report keeps few paths, so once a
+// file has more than it can use the rest is not computed; it never fails a
+// file that would be rewritten without it.
+func (s *scanner) reportPaths() {
+	size := 0
+	for i := range s.findings {
+		at, ok := s.names[i]
+		if !ok {
+			continue
+		}
+		if size > maxReportPathBytes {
+			return
+		}
+		f := &s.findings[i]
+		for _, p := range f.Paths {
+			// Values read through "<<" are listed under the key that merges them.
+			if at.key != "" {
+				p = childPath(p, at.key)
+			}
+			if len(p) <= maxReportPathLen && !slices.Contains(strings.Split(p, "."), "<<") {
+				f.At = append(f.At, p)
+				size += len(p)
+			}
+		}
+		if len(f.At) == 0 {
+			if p := s.itemPath(at); p != "" {
+				f.At = []string{p}
+				size += len(p)
+			}
+		}
+	}
+}
+
+// itemPath returns the key path of at through the first place each of its
+// ancestors was found at, sequence items as [i], and "" for one that is longer
+// than a report keeps.
+func (s *scanner) itemPath(at nameKey) string {
+	segments := []string{at.key}
+	size := len(at.key)
+	for n := at.node; n != nil; {
+		var seg string
+		if ps := s.parents[n]; len(ps) > 0 {
+			seg, n = ps[0].key, ps[0].mapping
+			if n == nil {
+				break
+			}
+		} else if it, ok := s.items[n]; ok {
+			seg, n = "["+strconv.Itoa(it.index)+"]", it.sequence
+		} else {
+			return ""
+		}
+		segments = append(segments, seg)
+		if size += len(seg); size > maxReportPathLen || len(segments) > maxKeyDepth {
+			return ""
+		}
+	}
+	var b strings.Builder
+	for _, seg := range slices.Backward(segments) {
+		if b.Len() > 0 && seg != "" && seg[0] != '[' {
+			b.WriteByte('.')
+		}
+		b.WriteString(seg)
+	}
+	return b.String()
 }
 
 // spend counts n steps and fails once the budget is used up or the context
@@ -291,7 +373,12 @@ func (s *scanner) walk(n *yaml.Node, key string, parent *yaml.Node) {
 		}
 	case yaml.SequenceNode:
 		s.visited[n] = true
-		for _, c := range n.Content {
+		for i, c := range n.Content {
+			if r := resolve(c); r != nil && r.Kind != yaml.ScalarNode {
+				if _, seen := s.items[r]; !seen {
+					s.items[r] = sequenceItem{sequence: n, index: i}
+				}
+			}
 			s.walk(c, "", n)
 		}
 	case yaml.MappingNode:
@@ -412,11 +499,16 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Nod
 // is set when that map has a registry key, which its templates may compose
 // the reference with.
 func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml.Node, nearRegistry bool) bool {
+	nameAt := "repository"
 	if node != nil {
 		start := len(s.findings)
 		defer func() {
+			at := nameKey{node: node}
+			if node.Kind == yaml.MappingNode {
+				at.key = nameAt
+			}
 			for i := start; i < len(s.findings); i++ {
-				s.nodes[i] = node
+				s.nodes[i], s.names[i] = node, at
 			}
 		}()
 	}
@@ -429,11 +521,14 @@ func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml
 	// An empty repository there is a registry left to the user, as an
 	// empty registry key is (gpu-operator vgpuManager).
 	emptyRepository := nameNode != nil && nameNode.Value == "" && imageNode != nil && imageNode.Value != ""
+	if composed || nameNode == nil || nameNode.Value == "" {
+		nameAt = "image"
+	}
 	if nameNode == nil || nameNode.Value == "" {
 		nameNode = imageNode
 	}
 	if nameNode == nil || nameNode.Value == "" {
-		nameNode, byName = strScalar(fields["name"]), true
+		nameNode, byName, nameAt = strScalar(fields["name"]), true, "name"
 		if !imageLike(key) && !slices.ContainsFunc(imageEvidence, func(k string) bool { return fields[k] != nil }) {
 			return false
 		}
@@ -620,6 +715,7 @@ func (s *scanner) finish() {
 			return
 		}
 	}
+	s.reportPaths()
 	seen := map[string]bool{}
 	for _, n := range s.registryMaps {
 		for _, p := range s.keyPaths(n) {
@@ -772,6 +868,11 @@ func (s *scanner) registryOnly(n *yaml.Node) bool {
 	if v == nil || v.Value == "" || s.err != nil {
 		return false
 	}
+	defer func(start int) {
+		for i := start; i < len(s.findings); i++ {
+			s.names[i] = nameKey{node: v}
+		}
+	}(len(s.findings))
 	switch {
 	case strings.Contains(v.Value, "{{"):
 		s.chartRegistry = true

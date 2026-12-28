@@ -1,7 +1,6 @@
 package images
 
 import (
-	"slices"
 	"testing"
 
 	"helm.sh/helm/v3/pkg/chart"
@@ -55,10 +54,10 @@ func runRenderCases(t *testing.T, mapping *Mapping, tests []renderCase) {
 				t.Errorf("Helm renders\n%s\nwant\n%s\nvalues:\n%s", got, tt.want, out)
 			}
 			rep := Resolve(findings, func(string) string { return "9.9.9" })
-			if !slices.Equal(rep.Rewritten, tt.rewritten) {
+			if !equalRewritten(rep.Rewritten, tt.rewritten) {
 				t.Errorf("rewritten %+v, want %+v", rep.Rewritten, tt.rewritten)
 			}
-			if !slices.Equal(rep.Unmapped, tt.unmapped) {
+			if !equalUnmapped(rep.Unmapped, tt.unmapped) {
 				t.Errorf("unmapped %+v, want %+v", rep.Unmapped, tt.unmapped)
 			}
 		})

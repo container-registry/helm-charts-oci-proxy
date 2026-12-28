@@ -694,7 +694,7 @@ func registerAnnotationSteps(sc *godog.ScenarioContext, w *world) {
 			return fmt.Errorf("%s has %d entries, want %d: %+v", kind, len(got), len(want), got)
 		}
 		for _, e := range want {
-			if !slices.Contains(got, e) {
+			if !slices.ContainsFunc(got, e.matches) {
 				return fmt.Errorf("%s has no %+v; it is %+v", kind, e, got)
 			}
 		}

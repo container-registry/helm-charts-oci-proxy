@@ -18,6 +18,7 @@ func TestResolveMarksTagFromAppVersion(t *testing.T) {
 	if len(rep.Unmapped) != 1 || !rep.Unmapped[0].TagAssumed {
 		t.Errorf("unmapped %+v, want its tag assumed", rep.Unmapped)
 	}
+	rep.Rewritten[1].Paths = nil
 	b, _ := json.Marshal(rep.Rewritten[1])
 	if want := `{"from":"quay.io/x/y:9.9.9","to":"harbor.example.com/quay-proxy/x/y:9.9.9"}`; string(b) != want {
 		t.Errorf("a stated tag is reported as %s, want %s", b, want)

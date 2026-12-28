@@ -232,10 +232,18 @@ func sha256Digest(b []byte) string {
 }
 
 type imageEntry struct {
-	From       string `json:"from"`
-	To         string `json:"to,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	TagAssumed bool   `json:"tagAssumed,omitempty"`
+	From       string   `json:"from"`
+	To         string   `json:"to,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+	TagAssumed bool     `json:"tagAssumed,omitempty"`
+	Paths      []string `json:"paths,omitempty"`
+}
+
+// matches reports whether got is the entry e describes. Paths are compared
+// only where a scenario states them.
+func (e imageEntry) matches(got imageEntry) bool {
+	return e.From == got.From && e.To == got.To && e.Reason == got.Reason && e.TagAssumed == got.TagAssumed &&
+		(e.Paths == nil || slices.Equal(e.Paths, got.Paths))
 }
 
 func annotationKey(kind string) string {

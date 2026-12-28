@@ -13,15 +13,20 @@ Feature: 4. Inspecting what was rewritten
       """
       [
         {"from": "quay.io/jetstack/cert-manager-controller:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1", "tagAssumed": true},
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.17.1", "tagAssumed": true,
+         "paths": ["image.repository"]},
         {"from": "quay.io/jetstack/cert-manager-webhook:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-webhook:v1.17.1", "tagAssumed": true},
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-webhook:v1.17.1", "tagAssumed": true,
+         "paths": ["webhook.image.repository"]},
         {"from": "quay.io/jetstack/cert-manager-cainjector:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-cainjector:v1.17.1", "tagAssumed": true},
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-cainjector:v1.17.1", "tagAssumed": true,
+         "paths": ["cainjector.image.repository"]},
         {"from": "quay.io/jetstack/cert-manager-acmesolver:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-acmesolver:v1.17.1", "tagAssumed": true},
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-acmesolver:v1.17.1", "tagAssumed": true,
+         "paths": ["acmesolver.image.repository"]},
         {"from": "quay.io/jetstack/cert-manager-startupapicheck:v1.17.1",
-         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-startupapicheck:v1.17.1", "tagAssumed": true}
+         "to": "harbor.example.com/quay-proxy/jetstack/cert-manager-startupapicheck:v1.17.1", "tagAssumed": true,
+         "paths": ["startupapicheck.image.repository"]}
       ]
       """
     And the manifest has no annotation "io.container-registry.chartproxy.images.unmapped"
@@ -62,6 +67,25 @@ Feature: 4. Inspecting what was rewritten
       """
       [{"from": "registry.k8s.io/metrics-server/metrics-server:0.9.0",
         "to": "harbor.example.com/k8s-proxy/metrics-server/metrics-server:0.9.0", "tagAssumed": true}]
+      """
+
+  Scenario: An entry names every place of the reference in values.yaml, also in a subchart
+    Given the proxy runs with REWRITE_IMAGES=true IMAGE_MIRRORS=quay.io=harbor.example.com/quay-proxy,ghcr.io=harbor.example.com/ghcr-proxy
+    When I fetch the manifest of "charts.example.com/fixtures/umbrella" version "0.1.0"
+    Then the annotation "rewritten" contains:
+      """
+      [{"from": "quay.io/org/top:1", "to": "harbor.example.com/quay-proxy/org/top:1", "paths": ["image"]},
+       {"from": "quay.io/org/sub:2", "to": "harbor.example.com/quay-proxy/org/sub:2", "paths": ["charts/sub:image.repository"]}]
+      """
+    When I fetch the manifest of "charts.example.com/fixtures/edge" version "0.1.0"
+    Then the annotation "rewritten" contains:
+      """
+      [{"from": "ghcr.io/x/anchored:3", "to": "harbor.example.com/ghcr-proxy/x/anchored:3",
+        "paths": ["base.repository", "anchored.repository"]}]
+      """
+    And the annotation "unmapped" contains:
+      """
+      [{"from": "registry.k8s.io/pause:3.10", "reason": "no-mapping", "paths": ["k8s.repository"]}]
       """
 
   Scenario: Every "to" is its "from" with the registry host replaced, and helm template renders the "to"

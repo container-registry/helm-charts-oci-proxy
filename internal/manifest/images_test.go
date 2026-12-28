@@ -11,7 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -137,16 +137,18 @@ func TestImages_PrepareRewritesAndBlobReplays(t *testing.T) {
 		t.Fatalf("rewritten annotation: %v: %q", err, man.Annotations[AnnotationImagesRewritten])
 	}
 	want := []images.Rewritten{
-		{From: "quay.io/org/top:v1.2.3", To: "harbor.example.com/quay-proxy/org/top:v1.2.3"},
-		{From: "quay.io/org/sub:2", To: "harbor.example.com/quay-proxy/org/sub:2"},
+		{From: "quay.io/org/top:v1.2.3", To: "harbor.example.com/quay-proxy/org/top:v1.2.3", Paths: []string{"image.repository"}},
+		{From: "quay.io/org/sub:2", To: "harbor.example.com/quay-proxy/org/sub:2", Paths: []string{"charts/sub:image.repository"}},
 	}
-	if len(rewritten) != len(want) || rewritten[0] != want[0] || rewritten[1] != want[1] {
+	if !reflect.DeepEqual(rewritten, want) {
 		t.Errorf("rewritten %+v, want %+v", rewritten, want)
 	}
 	var unmapped []images.Unmapped
 	_ = json.Unmarshal([]byte(man.Annotations[AnnotationImagesUnmapped]), &unmapped)
-	if len(unmapped) != 2 || unmapped[0] != (images.Unmapped{From: "demo/charts/nested-0.1.0.tgz", Reason: images.ReasonNestedArchive}) ||
-		unmapped[1] != (images.Unmapped{From: "gcr.io/x/y:1", Reason: images.ReasonNoMapping}) {
+	if !reflect.DeepEqual(unmapped, []images.Unmapped{
+		{From: "demo/charts/nested-0.1.0.tgz", Reason: images.ReasonNestedArchive},
+		{From: "gcr.io/x/y:1", Reason: images.ReasonNoMapping, Paths: []string{"other.image"}},
+	}) {
 		t.Errorf("unmapped %+v", unmapped)
 	}
 	if !strings.Contains(man.Annotations["images"], "harbor.example.com/quay-proxy/org/top:v1.2.3") {
@@ -399,18 +401,11 @@ func TestImages_UnrewritableImagesAnnotationKeepsValues(t *testing.T) {
 	if err := json.Unmarshal([]byte(man.Annotations[AnnotationImagesUnmapped]), &unmapped); err != nil {
 		t.Fatalf("unmapped annotation: %v: %q", err, man.Annotations[AnnotationImagesUnmapped])
 	}
-	want := map[images.Unmapped]bool{
-		{From: "docker.io/bitnami/valkey:8.0.2", Reason: images.ReasonImagesAnnotation}: true,
-		{From: "gcr.io/x/y:1", Reason: images.ReasonNoMapping}:                          true,
-	}
-	for _, u := range unmapped {
-		if !want[images.Unmapped{From: u.From, Reason: u.Reason}] {
-			t.Errorf("unexpected unmapped entry %+v", u)
-		}
-		delete(want, images.Unmapped{From: u.From, Reason: u.Reason})
-	}
-	if len(want) > 0 {
-		t.Errorf("missing unmapped entries %v in %+v", want, unmapped)
+	if want := []images.Unmapped{
+		{From: "docker.io/bitnami/valkey:8.0.2", Reason: images.ReasonImagesAnnotation, Paths: []string{"image.repository"}},
+		{From: "gcr.io/x/y:1", Reason: images.ReasonNoMapping},
+	}; !reflect.DeepEqual(unmapped, want) {
+		t.Errorf("unmapped %+v, want %+v", unmapped, want)
 	}
 	if got := imageRewriteFailures.Value() - before; got != 1 {
 		t.Errorf("image_rewrite_failures grew by %d, want 1", got)
@@ -499,9 +494,9 @@ func TestImages_RegistryOnlyKeyIsReportedNotPrewarmed(t *testing.T) {
 	}
 	want := []images.Rewritten{
 		{From: "quay.io/jetstack/cert-manager-controller:v1.21.3", To: "harbor.example.com/quay-proxy/jetstack/cert-manager-controller:v1.21.3"},
-		{From: "quay.io", To: "harbor.example.com/quay-proxy"},
+		{From: "quay.io", To: "harbor.example.com/quay-proxy", Paths: []string{"imageRegistry"}},
 	}
-	if !slices.Equal(rewritten, want) {
+	if !reflect.DeepEqual(rewritten, want) {
 		t.Errorf("rewritten %+v, want %+v", rewritten, want)
 	}
 	_, files := archiveEntries(t, readLayer(t, f, man.Layers[0].Digest))
