@@ -18,6 +18,13 @@ const (
 	// without a namespace: an official image needs "library/" in front of a
 	// repository the key does not show.
 	ReasonDockerHubRegistry = "docker-hub-registry-only"
+	// ReasonSharedValue marks a reference whose registry or repository is a
+	// YAML anchor that another image map reads and needs rewritten
+	// differently, or not at all.
+	ReasonSharedValue = "shared-value"
+	// ReasonAmbiguous marks a map with registry, repository and image
+	// strings, whose templates may compose them in more than one way.
+	ReasonAmbiguous = "ambiguous-image-keys"
 )
 
 // Finding is one image reference found in a chart, rewritten or not. Its

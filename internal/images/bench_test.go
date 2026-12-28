@@ -81,7 +81,9 @@ func TestWorkBudgetFitsRealValues(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := newScanner(t.Context(), src, ".", Options{Mapping: benchMapping})
+		s.rootRegistryKeys(&doc)
 		s.walk(&doc, "", nil)
+		s.finish()
 		if s.err != nil {
 			t.Fatalf("%s: %v", name, s.err)
 		}

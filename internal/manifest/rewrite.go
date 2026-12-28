@@ -319,20 +319,26 @@ func (b *blockWriter) flush() error {
 // checkAnnotations fails a chart whose images annotation would no longer list
 // the images its rewritten values render, and reports every reference the
 // rewrite would have changed as dropped.
-func (r rewriteResult) checkAnnotations() error {
+func (r rewriteResult) checkAnnotations(ctx context.Context) error {
 	var conflicts []string
 	seen := map[string]bool{}
-	work := 0
+	w := &annotationWork{ctx: ctx}
+	ix := r.valuesIndex()
 	for _, a := range r.annotations {
-		values := r.valuesOf(a.dir)
-		// Each finding is searched for in both texts; an untrusted chart
-		// could otherwise make this quadratic in its size.
-		work += len(values) * (len(a.before) + len(a.after))
-		if work > annotationWorkBudget {
-			return imageError{
-				error:   fmt.Errorf("checking the images annotations exceeds its work budget of %d bytes", annotationWorkBudget),
-				dropped: r.dropped(),
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		values, err := r.valuesOf(&ix, a.dir, w)
+		if err == nil {
+			// Each finding is searched for in both texts; an untrusted chart
+			// could otherwise make this quadratic in its size.
+			err = w.spend(len(values) * (annotationStepCost + len(a.before) + len(a.after)))
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return err
 			}
+			return imageError{error: err, dropped: r.dropped()}
 		}
 		for _, c := range images.AnnotationConflicts(values, a.before, a.after) {
 			if !seen[c] {
@@ -395,7 +401,7 @@ func rewriteChart(ctx context.Context, dst io.Writer, src io.Reader, plan rewrit
 		})
 	}
 	if err == nil && plan.images != nil {
-		err = guardImages(log, res.checkAnnotations)
+		err = guardImages(log, func() error { return res.checkAnnotations(ctx) })
 	}
 	return res, err
 }

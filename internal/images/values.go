@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -131,10 +132,13 @@ type scanner struct {
 	// chartRegistry is set by a registry-only key with a registry value: the
 	// templates prepend it to references without a registry.
 	chartRegistry bool
-	// implicit are rewrites of references without a registry, held back
-	// until the whole file is read; see finish.
-	implicit []implicitRewrite
-	layout   Layout
+	// readers are the image maps, and the strings found by their key, with
+	// the scalars they read and the edits they want of them; readersOf
+	// indexes them by scalar, in the order the scalars were first read.
+	readers   []reader
+	readersOf map[*yaml.Node][]int
+	readOrder []*yaml.Node
+	layout    Layout
 	// parents are the places a node is the value of, the first one and one
 	// per alias that refers to it, for its key paths.
 	parents map[*yaml.Node][]parentKey
@@ -152,23 +156,62 @@ type parentKey struct {
 	key     string
 }
 
-type implicitRewrite struct {
+// reader is an image map, a string found by its key or a registry-only key:
+// the scalars it composes a reference from and the edits it wants of them.
+type reader struct {
+	nodes []*yaml.Node
+	// finding is the index of its finding, -1 when it made none.
 	finding int
 	edits   []edit
+	// implicit marks edits that give a reference without a registry
+	// docker.io, held back until the whole file is read; see finish.
+	implicit bool
+	dropped  bool
+}
+
+// read records a reader of the non-nil nodes.
+func (s *scanner) read(r reader, nodes ...*yaml.Node) {
+	i := len(s.readers)
+	for _, n := range nodes {
+		if n == nil || slices.Contains(r.nodes, n) {
+			continue
+		}
+		r.nodes = append(r.nodes, n)
+		if s.readersOf[n] == nil {
+			s.readOrder = append(s.readOrder, n)
+		}
+		s.readersOf[n] = append(s.readersOf[n], i)
+	}
+	s.readers = append(s.readers, r)
 }
 
 func newScanner(ctx context.Context, body []byte, dir string, opt Options) *scanner {
 	return &scanner{ctx: ctx, text: newSource(body), dir: dir, opt: opt,
 		visited: map[*yaml.Node]bool{}, fields: map[*yaml.Node]map[string]*yaml.Node{},
-		parents: map[*yaml.Node][]parentKey{}, paths: map[*yaml.Node][]string{}, nodes: map[int]*yaml.Node{}}
+		parents: map[*yaml.Node][]parentKey{}, paths: map[*yaml.Node][]string{}, nodes: map[int]*yaml.Node{},
+		readersOf: map[*yaml.Node][]int{}}
 }
+
+// maxKeyDepth bounds the keys of a key path. Real values nest a few dozen
+// keys deep; aliases of maps in sequence items chain paths without nesting.
+const maxKeyDepth = 128
 
 // keyPaths returns the dot-separated key paths a node is reachable under,
 // through every alias, at most maxPaths. Paths through sequences are left
 // out: Helm replaces sequences of a parent's values instead of merging them.
-func (s *scanner) keyPaths(n *yaml.Node) []string {
-	if ps, ok := s.paths[n]; ok {
+// Every byte of a path is charged to the work budget.
+func (s *scanner) keyPaths(n *yaml.Node) []string { return s.keyPathsAt(n, 0) }
+
+func (s *scanner) keyPathsAt(n *yaml.Node, depth int) []string {
+	if ps, ok := s.paths[n]; ok || s.err != nil {
 		return ps
+	}
+	if depth > maxKeyDepth {
+		s.err = fmt.Errorf("line %d: key path deeper than %d keys", n.Line, maxKeyDepth)
+		return nil
+	}
+	if s.err = s.spend(1); s.err != nil {
+		return nil
 	}
 	// Marks n in progress, so an alias of its own ancestor ends here.
 	s.paths[n] = nil
@@ -177,9 +220,16 @@ func (s *scanner) keyPaths(n *yaml.Node) []string {
 		from := []string{""}
 		if pk.mapping != nil {
 			from = nil
-			for _, q := range s.keyPaths(pk.mapping) {
-				from = append(from, childPath(q, pk.key))
+			for _, q := range s.keyPathsAt(pk.mapping, depth+1) {
+				p := childPath(q, pk.key)
+				if s.err = s.spend(len(p)); s.err != nil {
+					return nil
+				}
+				from = append(from, p)
 			}
+		}
+		if s.err != nil {
+			return nil
 		}
 		for _, q := range from {
 			if len(out) < maxPaths && !slices.Contains(out, q) {
@@ -197,7 +247,7 @@ func (s *scanner) spend(n int) error {
 	before := s.work
 	s.work += n
 	if s.work > workBudget {
-		return fmt.Errorf("image discovery exceeds its work budget of %d steps (merge keys multiply work)", workBudget)
+		return fmt.Errorf("image discovery exceeds its work budget of %d steps (merge keys and key paths multiply work)", workBudget)
 	}
 	if s.work/ctxCheckEvery != before/ctxCheckEvery {
 		return s.ctx.Err()
@@ -270,8 +320,10 @@ func (s *scanner) walk(n *yaml.Node, key string, parent *yaml.Node) {
 }
 
 // mappingFields returns the effective keys of a mapping: its own and those it
-// merges with "<<", own keys first, then earlier merges before later ones.
-// The result is computed once per mapping, however often it is merged.
+// merges with "<<". Helm reads values with sigs.k8s.io/yaml, which applies
+// the pairs in document order, so a later key or merge overrides an earlier
+// one; of a "<<" list the earlier entries win. The result is computed once
+// per mapping, however often it is merged.
 func (s *scanner) mappingFields(n *yaml.Node, depth int) (map[string]*yaml.Node, error) {
 	if f, ok := s.fields[n]; ok {
 		return f, nil
@@ -279,47 +331,44 @@ func (s *scanner) mappingFields(n *yaml.Node, depth int) (map[string]*yaml.Node,
 	if depth > maxMergeDepth {
 		return nil, fmt.Errorf("line %d: merge keys nested deeper than %d", n.Line, maxMergeDepth)
 	}
-	own := map[string]*yaml.Node{}
-	var merges []*yaml.Node
+	out := map[string]*yaml.Node{}
+	own := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], resolve(n.Content[i+1])
 		if k.Kind != yaml.ScalarNode || v == nil {
 			continue
 		}
 		if k.ShortTag() == "!!merge" {
+			merges := []*yaml.Node{v}
 			if v.Kind == yaml.SequenceNode {
-				for _, c := range v.Content {
+				merges = merges[:0]
+				for _, c := range slices.Backward(v.Content) {
 					merges = append(merges, resolve(c))
 				}
-			} else {
-				merges = append(merges, v)
+			}
+			for _, m := range merges {
+				if m == nil || m.Kind != yaml.MappingNode {
+					continue
+				}
+				mf, err := s.mappingFields(m, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.spend(len(mf)); err != nil {
+					return nil, err
+				}
+				maps.Copy(out, mf)
 			}
 			continue
 		}
-		if _, dup := own[k.Value]; dup && imageKeys[k.Value] {
+		if own[k.Value] && imageKeys[k.Value] {
 			return nil, fmt.Errorf("line %d: key %q is defined twice in one mapping", k.Line, k.Value)
 		}
-		own[k.Value] = v
+		own[k.Value] = true
+		out[k.Value] = v
 	}
-	for _, m := range merges {
-		if m == nil || m.Kind != yaml.MappingNode {
-			continue
-		}
-		mf, err := s.mappingFields(m, depth+1)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.spend(len(mf)); err != nil {
-			return nil, err
-		}
-		for k, v := range mf {
-			if _, ok := own[k]; !ok {
-				own[k] = v
-			}
-		}
-	}
-	s.fields[n] = own
-	return own, nil
+	s.fields[n] = out
+	return out, nil
 }
 
 func strScalar(n *yaml.Node) *yaml.Node {
@@ -356,6 +405,13 @@ func imageLike(key string) bool {
 // reference found by its key; nil outside values. It returns false when the
 // mapping names no image.
 func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Node) bool {
+	return s.imageNear(fields, key, node, false)
+}
+
+// imageNear is image for a reference found by its key in a map; nearRegistry
+// is set when that map has a registry key, which its templates may compose
+// the reference with.
+func (s *scanner) imageNear(fields map[string]*yaml.Node, key string, node *yaml.Node, nearRegistry bool) bool {
 	if node != nil {
 		start := len(s.findings)
 		defer func() {
@@ -365,8 +421,16 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Nod
 		}()
 	}
 	nameNode, byName := strScalar(fields["repository"]), false
+	imageNode := strScalar(fields["image"])
+	// gpu-operator renders repository/image:version, the repository holding
+	// the registry and namespace; the repository then takes the place of a
+	// registry key.
+	composed := nameNode != nil && nameNode.Value != "" && imageNode != nil && imageNode.Value != ""
+	// An empty repository there is a registry left to the user, as an
+	// empty registry key is (gpu-operator vgpuManager).
+	emptyRepository := nameNode != nil && nameNode.Value == "" && imageNode != nil && imageNode.Value != ""
 	if nameNode == nil || nameNode.Value == "" {
-		nameNode = strScalar(fields["image"])
+		nameNode = imageNode
 	}
 	if nameNode == nil || nameNode.Value == "" {
 		nameNode, byName = strScalar(fields["name"]), true
@@ -378,7 +442,39 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Nod
 		return false
 	}
 	regNode, hasRegistry := registryOf(fields)
+	hasRegistry = hasRegistry || nearRegistry || emptyRepository
+	// The map reads these scalars whatever comes of it; an edit another
+	// map wants of one changes what this one renders too.
+	start := len(s.findings)
+	var wanted []edit
+	implicit := false
+	defer func(nodes ...*yaml.Node) {
+		r := reader{finding: -1, edits: wanted, implicit: implicit}
+		if len(s.findings) > start {
+			r.finding = start
+		}
+		s.read(r, nodes...)
+	}(regNode, nameNode, imageNode)
 	tagNode := fields["tag"]
+	if tagNode == nil && (composed || emptyRepository) {
+		tagNode = fields["version"]
+	}
+	if composed {
+		if strings.Contains(nameNode.Value, "://") || strings.Contains(imageNode.Value, "://") {
+			return true
+		}
+		// A registry key besides both, or an image with a host, leaves more
+		// than one way to compose them.
+		if _, _, ok := splitHost(imageNode.Value); hasRegistry || ok {
+			reg := ""
+			if regNode != nil {
+				reg = regNode.Value
+			}
+			s.skip(joinRegistry(joinRegistry(reg, nameNode.Value), imageNode.Value), "", ReasonAmbiguous)
+			return true
+		}
+		regNode, nameNode = nameNode, imageNode
+	}
 	if _, ok := helmTag(tagNode); !ok {
 		tagNode = nil
 	}
@@ -505,11 +601,7 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Nod
 	}
 	f.Target, f.Library = t, lib
 	s.findings = append(s.findings, f)
-	if hostText == "" && !namespace {
-		s.implicit = append(s.implicit, implicitRewrite{finding: len(s.findings) - 1, edits: edits})
-	} else {
-		s.edits = append(s.edits, edits...)
-	}
+	wanted, implicit = edits, hostText == "" && !namespace
 	return true
 }
 
@@ -518,29 +610,113 @@ func (s *scanner) image(fields map[string]*yaml.Node, key string, node *yaml.Nod
 // ingress-nginx renders global.image.registry/ingress-nginx/controller, and a
 // docker.io target inserted there would double the registry.
 func (s *scanner) finish() {
+	if s.err != nil {
+		return
+	}
 	// Lookups during the walk cached paths before every alias was read.
 	clear(s.paths)
 	for i, n := range s.nodes {
-		s.findings[i].Paths = s.keyPaths(n)
+		if s.findings[i].Paths = s.keyPaths(n); s.err != nil {
+			return
+		}
 	}
+	seen := map[string]bool{}
 	for _, n := range s.registryMaps {
 		for _, p := range s.keyPaths(n) {
-			if p != "" && !slices.Contains(s.layout.Registries, p) {
+			if p != "" && !seen[p] {
+				seen[p] = true
 				s.layout.Registries = append(s.layout.Registries, p)
 			}
 		}
+		if s.err != nil {
+			return
+		}
 	}
-	for _, r := range s.implicit {
+	for i := range s.readers {
+		r := &s.readers[i]
+		if !r.implicit || r.finding < 0 {
+			continue
+		}
 		f := &s.findings[r.finding]
 		composed := slices.ContainsFunc(f.Paths, func(p string) bool { return s.opt.Composed[ComposedKey(s.dir, p)] })
 		if !s.chartRegistry && !composed {
-			s.edits = append(s.edits, r.edits...)
 			f.Implied = true
 			continue
 		}
+		r.edits = nil
 		f.Reason, f.Target, f.Library = ReasonImplicitDisabled, "", false
 	}
-	s.implicit = nil
+	if s.err = s.shared(); s.err != nil {
+		return
+	}
+	for _, r := range s.readers {
+		if !r.dropped {
+			s.edits = append(s.edits, r.edits...)
+		}
+	}
+}
+
+// shared drops the edits of readers of a scalar that its readers do not all
+// want the same edits of: a: {registry: docker.io, repository: &r nginx} needs
+// library/ inserted into r, b: {registry: quay.io, repository: *r} must keep
+// it. A dropped reader keeps its scalars, so every other reader that wants
+// to edit one of them is dropped as well. Each scalar is settled once it
+// conflicts or nobody wants to edit it, so the work is linear.
+func (s *scanner) shared() error {
+	settled := map[*yaml.Node]bool{}
+	queue := slices.Clone(s.readOrder)
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		if settled[n] {
+			continue
+		}
+		rs := s.readersOf[n]
+		if err := s.spend(len(rs)); err != nil {
+			return err
+		}
+		first, conflict := "", false
+		for j, ri := range rs {
+			w := s.readers[ri].wants(n)
+			if j == 0 {
+				first = w
+			} else if w != first {
+				conflict = true
+			}
+		}
+		if !conflict {
+			settled[n] = first == ""
+			continue
+		}
+		settled[n] = true
+		for _, ri := range rs {
+			r := &s.readers[ri]
+			if r.dropped || len(r.edits) == 0 {
+				continue
+			}
+			r.dropped = true
+			if r.finding >= 0 {
+				f := &s.findings[r.finding]
+				f.Reason, f.Target, f.Library, f.Implied = ReasonSharedValue, "", false, false
+			}
+			queue = append(queue, r.nodes...)
+		}
+	}
+	return nil
+}
+
+// wants returns the edits a reader wants of scalar n as text, empty for none.
+func (r *reader) wants(n *yaml.Node) string {
+	if r.dropped {
+		return ""
+	}
+	var b strings.Builder
+	for _, e := range r.edits {
+		if e.node == n {
+			fmt.Fprintf(&b, "%d\x00%s\x00", e.k, e.repl)
+		}
+	}
+	return b.String()
 }
 
 // rootRegistryKeys handles the registry-only keys of the top level and of
@@ -621,6 +797,15 @@ func (s *scanner) registryOnly(n *yaml.Node) bool {
 	case f.Host == DockerHub && rest == "":
 		f.Reason = ReasonDockerHubRegistry
 	}
+	start := len(s.findings)
+	var wanted []edit
+	defer func() {
+		r := reader{finding: -1, edits: wanted}
+		if len(s.findings) > start {
+			r.finding = start
+		}
+		s.read(r, v)
+	}()
 	if f.Reason != "" {
 		s.findings = append(s.findings, f)
 		return true
@@ -638,7 +823,7 @@ func (s *scanner) registryOnly(n *yaml.Node) bool {
 	}
 	f.Target = t
 	s.findings = append(s.findings, f)
-	s.edits = append(s.edits, e)
+	wanted = []edit{e}
 	return true
 }
 
@@ -646,22 +831,27 @@ func (s *scanner) registryOnly(n *yaml.Node) bool {
 // their key: a camelCase key ending in Image (linkerd controllerImage), and
 // any key of an image or images mapping that is no image itself (cubefs
 // image.server, keda images.operator with a shared images.tag).
+//
+// A reference without a host in a map with a registry key is not given
+// docker.io: images: {registry: quay.io, operator: org/operator:v1} may
+// render as {{ .registry }}/{{ .operator }}.
 func (s *scanner) references(n *yaml.Node, fields map[string]*yaml.Node, key string, isImage bool) {
 	children := !isImage && (key == "image" || key == "images")
+	_, nearRegistry := registryOf(fields)
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k := n.Content[i].Value
 		switch {
 		case k != "image" && imageLike(k):
-			s.reference(n.Content[i+1], nil)
+			s.reference(n.Content[i+1], nil, nearRegistry)
 		case children && !imageKeys[k] && k != "name" && k != "hub" && k != "defaultRegistry":
-			s.reference(n.Content[i+1], fields["tag"])
+			s.reference(n.Content[i+1], fields["tag"], nearRegistry)
 		}
 	}
 }
 
 // reference reports a string found by its key when it is a reference: one
 // with a registry host, or one with a tag or digest. A bare word is not.
-func (s *scanner) reference(n, tag *yaml.Node) {
+func (s *scanner) reference(n, tag *yaml.Node, nearRegistry bool) {
 	v := strScalar(resolve(n))
 	if v == nil || v.Value == "" {
 		return
@@ -671,7 +861,7 @@ func (s *scanner) reference(n, tag *yaml.Node) {
 			return
 		}
 	}
-	s.image(map[string]*yaml.Node{"image": v, "tag": tag}, "", v)
+	s.imageNear(map[string]*yaml.Node{"image": v, "tag": tag}, "", v, nearRegistry)
 }
 
 // registryOf returns the node a mapping takes its registry from and whether
@@ -728,7 +918,13 @@ type edit struct {
 type source struct {
 	b          []byte
 	lineStarts []int
+	// marks holds, per line longer than markEvery characters, the byte
+	// offset of every markEvery-th character, so that finding a column
+	// decodes at most markEvery characters however long the line is.
+	marks map[int][]int
 }
+
+const markEvery = 256
 
 func newSource(b []byte) *source {
 	starts := []int{0}
@@ -756,14 +952,9 @@ func (s *source) valueOffset(n *yaml.Node) (int, bool) {
 	if n.Line < 1 || n.Line > len(s.lineStarts) {
 		return 0, false
 	}
-	off := s.lineStarts[n.Line-1]
-	// yaml.v3 counts columns in characters, not bytes.
-	for c := 1; c < n.Column; c++ {
-		if off >= len(s.b) {
-			return 0, false
-		}
-		_, size := utf8.DecodeRune(s.b[off:])
-		off += size
+	off, ok := s.column(n.Line-1, n.Column-1)
+	if !ok {
+		return 0, false
 	}
 	for off < len(s.b) && (s.b[off] == '&' || s.b[off] == '!') {
 		for off < len(s.b) && s.b[off] != ' ' && s.b[off] != '\t' {
@@ -777,6 +968,53 @@ func (s *source) valueOffset(n *yaml.Node) (int, bool) {
 		off++
 	}
 	return off, off <= len(s.b)
+}
+
+// column returns the byte offset of character col of line i, counted from 0;
+// yaml.v3 counts columns in characters, not bytes.
+func (s *source) column(i, col int) (int, bool) {
+	off := s.lineStarts[i]
+	if col >= markEvery {
+		marks := s.lineMarks(i)
+		k := min(col/markEvery, len(marks))
+		if k > 0 {
+			off = marks[k-1]
+			col -= k * markEvery
+		}
+	}
+	for ; col > 0; col-- {
+		if off >= len(s.b) {
+			return 0, false
+		}
+		_, size := utf8.DecodeRune(s.b[off:])
+		off += size
+	}
+	return off, true
+}
+
+// lineMarks returns the offsets of characters markEvery, 2*markEvery, ...
+// of line i, decoding the line once.
+func (s *source) lineMarks(i int) []int {
+	if m, ok := s.marks[i]; ok {
+		return m
+	}
+	end := len(s.b)
+	if i+1 < len(s.lineStarts) {
+		end = s.lineStarts[i+1]
+	}
+	var marks []int
+	for off, c := s.lineStarts[i], 0; off < end; c++ {
+		if c > 0 && c%markEvery == 0 {
+			marks = append(marks, off)
+		}
+		_, size := utf8.DecodeRune(s.b[off:])
+		off += size
+	}
+	if s.marks == nil {
+		s.marks = map[int][]int{}
+	}
+	s.marks[i] = marks
+	return marks
 }
 
 // locate sets the offset of an edit and checks that the source holds the
