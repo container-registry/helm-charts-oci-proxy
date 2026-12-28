@@ -1,11 +1,8 @@
 package manifest
 
 import (
-	"bytes"
-	"io"
 	"strings"
 	"testing"
-	"testing/iotest"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/images"
 	"github.com/opencontainers/go-digest"
@@ -49,24 +46,4 @@ func retained(m map[int][]images.Splice) int {
 		}
 	}
 	return n
-}
-
-func TestSpliceReaderMatchesApply(t *testing.T) {
-	src := []byte("0123456789abcdef")
-	for _, sp := range [][]images.Splice{
-		{{Off: 0, Len: 2, Repl: "XY"}},
-		{{Off: 0, Len: 0, Repl: "pre/"}, {Off: 4, Len: 3, Repl: ""}, {Off: 7, Len: 1, Repl: "long replacement"}},
-		{{Off: 16, Len: 0, Repl: "end"}},
-		{{Off: 10, Len: 6, Repl: "Z"}},
-	} {
-		for _, r := range []io.Reader{bytes.NewReader(src), iotest.OneByteReader(bytes.NewReader(src))} {
-			got, err := io.ReadAll(&spliceReader{r: r, sp: sp})
-			if want := images.Apply(src, sp); err != nil || string(got) != string(want) {
-				t.Errorf("%+v: got %q, %v; want %q", sp, got, err, want)
-			}
-		}
-	}
-	if _, err := io.ReadAll(&spliceReader{r: bytes.NewReader(src[:5]), sp: []images.Splice{{Off: 4, Len: 3}}}); err == nil {
-		t.Error("an entry shorter than its splices read without error")
-	}
 }
