@@ -141,8 +141,10 @@ func rewriteStream(ctx context.Context, src io.ReadCloser, plan rewritePlan, log
 	})
 }
 
-// replayStream substitutes the entries a preparation rewrote; the bytes equal
-// the preparation's because both are written by copyArchive.
+// replayStream substitutes the entries a preparation rewrote. The bytes equal
+// the preparation's: an entry's content is built by images.Apply in both, and
+// copyArchive compresses the same tar stream to the same bytes however its
+// entries were read.
 func replayStream(src io.ReadCloser, replace map[int][]images.Splice) *rewriteReader {
 	return streamArchive(src, func(dst io.Writer, src io.Reader) (_ rewriteResult, err error) {
 		defer func() {
@@ -155,14 +157,32 @@ func replayStream(src io.ReadCloser, replace map[int][]images.Splice) *rewriteRe
 			if !ok {
 				return nil, 0, nil
 			}
-			size := hd.Size
-			for _, s := range sp {
-				size += int64(len(s.Repl) - s.Len)
+			data, err := readEntry(hd, r)
+			if err != nil {
+				return nil, 0, err
 			}
-			return &spliceReader{r: r, sp: sp}, size, nil
+			if err := checkSplices(data, sp); err != nil {
+				return nil, 0, fmt.Errorf("%s: %w", hd.Name, err)
+			}
+			out := images.Apply(data, sp)
+			return bytes.NewReader(out), int64(len(out)), nil
 		})
 		return rewriteResult{replace: replace}, err
 	})
+}
+
+// checkSplices fails splices that do not fit data, which happens only when the
+// upstream changed its archive since the preparation. verifyLayer would reject
+// the result anyway; failing here keeps images.Apply from panicking.
+func checkSplices(data []byte, sp []images.Splice) error {
+	pos := 0
+	for _, s := range sp {
+		if s.Off < pos || s.Len < 0 || s.Off+s.Len > len(data) {
+			return stderrors.New("entry does not match its rewritten ranges")
+		}
+		pos = s.Off + s.Len
+	}
+	return nil
 }
 
 func streamArchive(src io.ReadCloser, rewrite func(io.Writer, io.Reader) (rewriteResult, error)) *rewriteReader {
@@ -186,7 +206,8 @@ type entryEditor func(i int, hd *tar.Header, r io.Reader) (io.Reader, int64, err
 
 // copyArchive copies the chart archive src to dst with the entries edit
 // replaces. Entry order and every other header field are kept. The copy is
-// always recompressed, which gives the same bytes for the same input.
+// always recompressed, which gives the same bytes for the same tar stream.
+// Entries without data, such as links, are not edited.
 func copyArchive(dst io.Writer, src io.Reader, edit entryEditor) error {
 	zr, err := gzip.NewReader(src)
 	if err != nil {
@@ -195,7 +216,12 @@ func copyArchive(dst io.Writer, src io.Reader, edit entryEditor) error {
 	defer zr.Close()
 	tr := tar.NewReader(zr)
 	zw := gzip.NewWriter(dst)
-	tw := tar.NewWriter(zw)
+	// compress/flate output depends on where Writes end, and an entry is
+	// written whole when edited but in the chunks the upstream's decompressor
+	// returns when copied. Fixed-size writes make the output depend on the
+	// tar stream alone, so a replay reproduces its preparation.
+	bw := &blockWriter{w: zw, buf: make([]byte, 0, 32<<10)}
+	tw := tar.NewWriter(bw)
 	// io.Copy would allocate a 32 KiB buffer for every entry.
 	buf := make([]byte, 32<<10)
 	for i := 0; ; i++ {
@@ -207,9 +233,13 @@ func copyArchive(dst io.Writer, src io.Reader, edit entryEditor) error {
 			return err
 		}
 		var data io.Reader = tr
-		content, size, err := edit(i, hd, tr)
-		if err != nil {
-			return err
+		var content io.Reader
+		var size int64
+		if !headerOnly(hd.Typeflag) {
+			content, size, err = edit(i, hd, tr)
+			if err != nil {
+				return err
+			}
 		}
 		if content != nil {
 			h := *hd
@@ -232,7 +262,58 @@ func copyArchive(dst io.Writer, src io.Reader, edit entryEditor) error {
 	if err := tw.Close(); err != nil {
 		return err
 	}
+	if err := bw.flush(); err != nil {
+		return err
+	}
 	return zw.Close()
+}
+
+// headerOnly reports the entry types archive/tar reads and writes without
+// data, whatever size their header gives.
+func headerOnly(flag byte) bool {
+	switch flag {
+	case tar.TypeLink, tar.TypeSymlink, tar.TypeChar, tar.TypeBlock, tar.TypeDir, tar.TypeFifo:
+		return true
+	}
+	return false
+}
+
+// blockWriter passes what is written to w in writes of exactly cap(buf)
+// bytes; flush writes the rest.
+type blockWriter struct {
+	w   io.Writer
+	buf []byte
+}
+
+func (b *blockWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		if len(b.buf) == 0 && len(p) >= cap(b.buf) {
+			if _, err := b.w.Write(p[:cap(b.buf)]); err != nil {
+				return 0, err
+			}
+			p = p[cap(b.buf):]
+			continue
+		}
+		c := copy(b.buf[len(b.buf):cap(b.buf)], p)
+		b.buf = b.buf[:len(b.buf)+c]
+		p = p[c:]
+		if len(b.buf) == cap(b.buf) {
+			if err := b.flush(); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return n, nil
+}
+
+func (b *blockWriter) flush() error {
+	if len(b.buf) == 0 {
+		return nil
+	}
+	_, err := b.w.Write(b.buf)
+	b.buf = b.buf[:0]
+	return err
 }
 
 // checkAnnotations fails a chart whose images annotation would no longer list
@@ -468,45 +549,6 @@ func stillParses(name string, out []byte, splices []images.Splice) error {
 		return imageError{error: fmt.Errorf("%s no longer parses after rewriting its images: %w", name, err)}
 	}
 	return nil
-}
-
-// spliceReader reads an archive entry with splices, sorted by offset,
-// applied while it streams.
-type spliceReader struct {
-	r    io.Reader
-	sp   []images.Splice
-	pos  int    // bytes consumed from r
-	repl string // replacement bytes not yet returned
-}
-
-func (s *spliceReader) Read(p []byte) (int, error) {
-	for {
-		if s.repl != "" {
-			n := copy(p, s.repl)
-			s.repl = s.repl[n:]
-			return n, nil
-		}
-		if len(s.sp) > 0 && s.sp[0].Off == s.pos {
-			sp := s.sp[0]
-			s.sp = s.sp[1:]
-			if _, err := io.CopyN(io.Discard, s.r, int64(sp.Len)); err != nil {
-				return 0, fmt.Errorf("entry ended inside a rewritten range: %w", err)
-			}
-			s.pos += sp.Len
-			s.repl = sp.Repl
-			continue
-		}
-		limit := len(p)
-		if len(s.sp) > 0 {
-			limit = min(limit, s.sp[0].Off-s.pos)
-		}
-		n, err := s.r.Read(p[:limit])
-		s.pos += n
-		if err == io.EOF && len(s.sp) > 0 {
-			err = io.ErrUnexpectedEOF
-		}
-		return n, err
-	}
 }
 
 // isChartDir reports whether dir, relative to the chart's top directory, is

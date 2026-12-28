@@ -519,6 +519,13 @@ Where the implementation differs from the text above, and why:
 - **Variant B covers dependencies too.** `rewriteChart` records every changed entry, the dependency rewrite of
   `Chart.yaml` included; `blob.rewriteHost` is gone. Prepare and blob GET write through the same `copyArchive`
   loop, so a replay produces the same bytes. Layers are deduplicated by served digest plus upstream digest.
+  Two details make that hold. compress/flate output depends on where Writes end (a Write ending at window offset
+  65535 shifts the window early and loses history a later match needs), and the preparation writes an entry it
+  read whole while the replay copies unread entries in the chunks the upstream's decompressor returns, so
+  `copyArchive` feeds gzip fixed 32 KiB writes through `blockWriter`. A replaced entry is read whole on GET and
+  built with `images.Apply`, the function the preparation used. Entries without data (links, directories) are
+  never edited, since giving them `Size` 0 only in the preparation would change their header.
+  `TestReplayReproducesPreparation` checks prepared bytes equal replayed bytes for random charts.
 - **Failure modes.** A values.yaml fails the image rewrite (chart served with images unchanged, counted, warned)
   when yaml.v3 cannot parse it, when one mapping repeats `registry`, `repository`, `image`, `tag` or `digest`
   (Helm's yaml.v2-based loader keeps the last, a node walk sees both), or when the rewritten file would exceed
@@ -532,7 +539,12 @@ Where the implementation differs from the text above, and why:
 - **Manifest expiry.** A prepared version was served until the first cleanup tick (every 60 s) after
   `MANIFEST_CACHE_TTL`, and a "v"-toggled alias kept an expired record alive, so a mapping change did not reach a
   version after `IMAGE_MAPPING_TTL` plus `MANIFEST_CACHE_TTL`. Version references are now prepared again once
-  expired; a manifest digest still resolves until cleanup. `Config.CacheTTL` zero means 60 s.
+  expired; a manifest digest still resolves until cleanup. `Config.CacheTTL` zero means 60 s. Without image
+  rewriting that is a change too, so a refresh that fails is not passed on: an upstream 5xx, timeout or refused
+  slot serves the expired record until the cleanup removes it, as before, and the next refresh waits
+  `INDEX_ERROR_CACHE_TTL` (`record.retry`), so an outage does not cost one upstream request per pull. A 404, 410
+  or 403 replaces the record: the upstream withdrew the version, and before this change the same answer followed
+  the next cleanup.
 - **Config.** `HARBOR_URL` must be `http(s)://host[:port]`, its host a name with a dot or a port, `localhost` or an
   IPv4 address (it starts every Harbor target), and requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`;
   without credentials `GET /registries` always fails. `PREWARM_CONCURRENCY` is capped at 256.
@@ -554,8 +566,8 @@ Architecture review rework (2026-11-30):
   published. `image_rewrite_failures` counts a chart only once it was served without its image rewrite, so a
   chart that is invalid anyway (a `values.yaml` Helm cannot parse) is neither counted nor downloaded twice.
 - **Retained memory.** Records hold splices (offset, old length, replacement) per entry, not rewritten files; a
-  blob GET applies them while streaming. For a 2.7 MB values.yaml the record holds under 100 bytes, before
-  2.78 MB.
+  blob GET reads each replaced entry (at most `loader.MaxDecompressedFileSize`, as the preparation did) and
+  applies them. For a 2.7 MB values.yaml the record holds under 100 bytes, before 2.78 MB.
 - **YAML memory, measured** (Apple M-series, go1.26): kube-prometheus-stack values.yaml (229 KB) 5.6 ms, 2.7 MB
   and 20.8k allocations per rewrite; a 5 MiB file 123 ms, 69 MB and 434k allocations, 21 MiB live while the
   node tree is held. With `PREPARE_CONCURRENCY=4` that is about 105 MiB at worst, so no extra cap.

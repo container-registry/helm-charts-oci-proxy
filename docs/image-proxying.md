@@ -339,7 +339,9 @@ A registry-only key without a mapping is listed with its value, for example
 `implicit-registry-disabled`: the rendered image takes its registry from a registry-only key, which has its own
 entry.
 
-An annotation is omitted when its list is empty. With `REWRITE_IMAGES=false` neither is present.
+An annotation is omitted when its list is empty. With `REWRITE_IMAGES=false` neither is present. Only the proxy
+sets annotations starting with `io.container-registry.chartproxy.`: the chart's own `Chart.yaml` annotations with
+that prefix are not copied to the manifest.
 
 ### Steps
 

@@ -24,6 +24,9 @@ type record struct {
 	// A manifest is served until the first cleanup after expires; a failure
 	// is ignored from expires on.
 	expires time.Time
+	// retry delays preparing an expired version again after a refresh that
+	// failed; until then the expired record is served. Guarded by Manifests.mu.
+	retry time.Time
 }
 
 type blob struct {
@@ -107,6 +110,19 @@ func (m *Manifests) insert(repo string, r *record, refs ...string) {
 		}
 		entries[ref] = r
 	}
+}
+
+// deferRetry keeps the expired record of ref served for INDEX_ERROR_CACHE_TTL
+// after preparing it again failed, and reports whether there is one.
+func (m *Manifests) deferRetry(repo, ref string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.records[repo][ref]
+	if r == nil || r.err != nil {
+		return false
+	}
+	r.retry = time.Now().Add(m.config.IndexErrorCacheTTL)
+	return true
 }
 
 func (m *Manifests) fail(repo, ref string, err *errors.RegError) {

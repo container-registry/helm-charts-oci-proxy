@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/container-registry/helm-charts-oci-proxy/internal/errors"
@@ -28,6 +29,13 @@ func (m *Manifests) storeChart(repoKey string, chartVer *repo.ChartVersion, refe
 		Size:      int64(len(configData)),
 	}
 	annotations := generateOCIAnnotations(meta, getDeterministicCreatedTimestamp(chartVer))
+	// extra sets a key only when it has something to report, so a chart
+	// could otherwise forge the proxy's report in its Chart.yaml.
+	for k := range annotations {
+		if strings.HasPrefix(k, proxyAnnotationPrefix) {
+			delete(annotations, k)
+		}
+	}
 	for k, v := range extra {
 		annotations[k] = v
 	}
