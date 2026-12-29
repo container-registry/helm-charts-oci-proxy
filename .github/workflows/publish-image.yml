@@ -68,7 +68,8 @@ jobs:
           if [ -n "${VERSION_INPUT}" ]; then
             version="${VERSION_INPUT}"
           else
-            version=$(git describe --tags --always)
+            # Chart releases tag the same commits as chart-vX.Y.Z.
+            version=$(git describe --tags --always --match 'v*')
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -129,7 +130,15 @@ jobs:
           registry_address: ${{ inputs.registry_address }}
       - name: Sign image
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
-      - name: Generate SBOM
-        run: syft "registry:${IMAGE}@${DIGEST}" -o spdx-json > sbom.spdx.json
-      - name: Attest SBOM
-        run: cosign attest --yes --type spdxjson --predicate sbom.spdx.json "${IMAGE}@${DIGEST}"
+      - name: Generate and attest one SBOM per platform
+        # All go on the index digest, the one users verify; the image purl in
+        # each SBOM names its platform.
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          for platform in ${PLATFORMS//,/ }; do
+            sbom="sbom-${platform//\//-}.spdx.json"
+            syft --platform "${platform}" "registry:${IMAGE}@${DIGEST}" -o "spdx-json=${sbom}"
+            cosign attest --yes --type spdxjson --predicate "${sbom}" "${IMAGE}@${DIGEST}"
+          done
