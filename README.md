@@ -26,8 +26,8 @@ chart upstream      ghcr.io/stefanprodan/podinfo:7.1.0
 chart you install   harbor.example.com/ghcr-proxy/stefanprodan/podinfo:7.1.0
 ```
 
-* **No overrides:** you run a plain `helm install`. Only the registry part of an image reference
-  changes, its tag and digest stay the same.
+* **No overrides:** you run a plain `helm install`. The proxy changes where an image is pulled from, its tag and
+  digest stay the same.
 * **The mapping comes from Harbor:** the proxy reads your proxy cache projects. For any other registry mirror you list
   the mapping yourself.
 * **Only the proxy and your registry go online:** the proxy fetches charts, the registry fetches images, and the cluster
@@ -43,11 +43,15 @@ yourself. Images that a chart hard-codes in its templates are not rewritten, so
 This needs Docker and Helm 3.13 or later. The Harbor address is a placeholder, nothing is pulled from it:
 
 ```bash
-docker run --rm -d --name chartproxy -p 9000:9000 \
+docker run --rm -p 9000:9000 \
   -e REWRITE_IMAGES=true \
   -e IMAGE_MIRRORS=ghcr.io=harbor.example.com/ghcr-proxy \
   8gears.container-registry.com/library/helm-charts-oci-proxy:latest
+```
 
+Then, in a second terminal:
+
+```bash
 helm template podinfo oci://localhost:9000/stefanprodan.github.io/podinfo/podinfo \
   --version 7.1.0 --plain-http | grep image:
 ```
@@ -56,8 +60,6 @@ helm template podinfo oci://localhost:9000/stefanprodan.github.io/podinfo/podinf
           image: "harbor.example.com/ghcr-proxy/stefanprodan/podinfo:7.1.0"
       image: "harbor.example.com/ghcr-proxy/stefanprodan/podinfo:7.1.0"
 ```
-
-Stop it with `docker rm -f chartproxy`.
 
 **Next:** [set it up with your Harbor](docs/image-proxying.md), or look up the details in the
 [image proxying reference](docs/image-proxying-reference.md).

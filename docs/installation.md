@@ -18,7 +18,8 @@ Helm expects OCI registries to speak HTTPS. Against a plain HTTP instance, pass 
 helm pull --plain-http oci://localhost:9000/charts.jetstack.io/cert-manager --version 1.11.2
 ```
 
-To serve TLS directly, mount a certificate and key and set `USE_TLS=true`. `CERT_FILE` and `KEY_FILE`
+To serve TLS directly, mount a certificate and key and set `USE_TLS=true`. The example expects your `tls.crt` and
+`tls.key` in the local folder `certs`. `CERT_FILE` and `KEY_FILE`
 name the files inside the container. Without them the proxy looks for `certs/registry.pem` and
 `certs/registry-key.pem` relative to its working directory, which is `/` in the image, so the defaults resolve to
 `/certs/registry.pem` and `/certs/registry-key.pem`.
@@ -54,7 +55,7 @@ and are told apart by their tags:
 |-----|----------|
 | `vX.Y.Z` | Application image of [release](https://github.com/container-registry/helm-charts-oci-proxy/releases) `vX.Y.Z` |
 | `latest` | Image of the latest application release |
-| `main`, `main-<7-char sha>` | Unreleased build of `main`. Only commits that touch the application get one, docs and chart-only commits are skipped, and a commit superseded while queued may be skipped too. List the tags first (`oras repo tags 8gears.container-registry.com/library/helm-charts-oci-proxy`) before pulling a specific SHA |
+| `main`, `main-<7-char sha>` | Unreleased build of `main`. Commits that only change docs or the chart get none, and a commit superseded while queued may be skipped too. List the tags first (`oras repo tags 8gears.container-registry.com/library/helm-charts-oci-proxy`) before pulling a specific SHA |
 | `X.Y.Z` | Helm chart `X.Y.Z` (git tag `chart-vX.Y.Z`), whose `appVersion` pins the matching image tag |
 
 Pulling a chart tag with `docker pull` fails with `unsupported media type application/vnd.cncf.helm.config.v1+json`.
@@ -92,3 +93,5 @@ Since v2.2.0 the image has no shell. Attach an ephemeral container to a running 
 ```bash
 kubectl -n chartproxy debug -it <pod> --image=busybox --target=helm-charts-oci-proxy
 ```
+
+In a cluster without internet access, use a `busybox` image from your own registry.
