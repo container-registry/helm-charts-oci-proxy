@@ -1,8 +1,9 @@
 # Acceptance specs: image proxying
 
-Executable specification of [docs/image-proxying.md](../../docs/image-proxying.md), written with
-[godog](https://github.com/cucumber/godog). One feature file per guide chapter with a testable outcome,
-in `features/`, named after the chapter; see [Status](#status).
+Executable specification of [docs/image-proxying-reference.md](../../docs/image-proxying-reference.md), written with
+[godog](https://github.com/cucumber/godog). One feature file per chapter with a testable outcome, in `features/`,
+named after the chapter; "guide" below means that document. The short [user guide](../../docs/image-proxying.md)
+uses the behaviour of chapters 1, 3, 4, 7, 8, 10 and 11. See [Status](#status).
 
 ## Running
 
@@ -81,14 +82,14 @@ Changes to the specs while implementing, each because the spec contradicted the 
 
 ## Guide statements without an assertion
 
-- Pod readiness and `CrashLoopBackOff` (chapter 10) need a cluster; the invalid-setting case is tested
-  by starting the proxy with the literal env the chart renders.
+- A pod that starts (chapter 10) needs a cluster; an invalid setting is tested by starting the proxy with the literal env
+  the chart renders.
 - One replica and `Recreate` are checked in the rendered Deployment only. `.prov` verification, `ImagePullBackOff`, pull secrets for private projects,
-  and the install-time error of `proxy_cache_filter_pattern`: deployment or kubelet behaviour.
+  and images that `proxy_cache_filter_pattern` rejects: deployment or kubelet behaviour.
 - `prewarm_dropped` is only checked as published; the queue size is not specified.
 - "Harbor stores each requested artifact" is emulated by the fake (repositories are what had a
   successful manifest GET); only `@harbor` checks a real Harbor.
-- "Returns as fast as without pre-warming" is approximated: the pull must finish within 2 s while the
+- "Never delays a chart pull" (chapter 8) is approximated: the pull must finish within 2 s while the
   Harbor registry answers after 3 s.
 - Log wording is unspecified: the warning check looks for a line with the chart name and `warn`, the
   per-chart line for the chart name and its count, the ECR/ACR reason for the host name.

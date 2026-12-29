@@ -1,6 +1,6 @@
 # Plan: chart and referenced image proxying
 
-Status: implemented on `feat/image-proxy` (milestones 1 to 8), not released; see "Implementation notes". Source ADR: Notion TAS-485 "Chart and Referenced Image Proxying"
+Status: released in app v2.1.0 and chart 2.1.0 (milestones 1 to 8); see "Implementation notes". Source ADR: Notion TAS-485 "Chart and Referenced Image Proxying"
 (helmper `be1c592`, charts-syncer `v2@9bdcd96`, verified 2026-09-11). This plan applies the ADR
 to the code on `main` @ `78cab51` and corrects the parts of the ADR the code has since outrun.
 Code references below are to that commit.
@@ -244,7 +244,7 @@ architecture-reviewer agent before the next.
    else `docker-registry`; amended: `gcr.io` is `docker-registry` too, since Harbor's `google-gcr` endpoint is
    unhealthy without a service account key and cannot be created), skip ECR/ACR with a logged reason, names `auto-<host>` /
    `proxy-<host>`, `max_upstream_conn: -1`, idempotent on 409.
-8. **Docs**: user guide (`docs/image-proxying.md`), README section, CHANGELOG via release-please.
+8. **Docs**: user guide (`docs/image-proxying.md`) and reference (`docs/image-proxying-reference.md`), README section, CHANGELOG via release-please.
 
 Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds charts that need it.
 
@@ -254,7 +254,7 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
 - Integration: Go tests in the style of `internal/manifest/annotations_integration_test.go`
   (httptest upstream), plus a fake Harbor API and `go-containerregistry/pkg/registry` recording
   pre-warm GETs.
-- Acceptance: godog executable specs in `test/acceptance/features`, one feature per user guide
+- Acceptance: godog executable specs in `test/acceptance/features`, one feature per reference
   chapter, hermetic by default, `@network` and `@harbor` tags for real upstreams.
 - Bulk: extend `hack/cncf-e2e` (already pulls every CNCF chart through a running proxy) with
   `helm template` and a rewritten / unmapped / missed report (rendered image not in the discovery
@@ -289,7 +289,7 @@ Nested `charts/*.tgz` rewriting becomes a milestone only if the bulk check finds
 
 1. Determinism: variant B (stored replacements).
 2. Acceptance tests: godog (`github.com/cucumber/godog`) in `test/acceptance`, run by `go test`,
-   features mirror the user guide chapters. Requested explicitly; unit tests stay plain Go.
+   features mirror the reference chapters. Requested explicitly; unit tests stay plain Go.
 3. Implicit-registry rewriting is behind `REWRITE_IMPLICIT_REGISTRY` (default `false`) until the
    bulk check shows no doubled registries. Superseded by decision 21: the default is now `true`.
 4. Docker Hub host folding also covers `hub.docker.com`, the URL a Harbor `docker-hub` endpoint
