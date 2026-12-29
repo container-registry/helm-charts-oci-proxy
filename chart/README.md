@@ -71,6 +71,11 @@ helm install ocip oci://8gears.container-registry.com/library/helm-charts-oci-pr
 | `app.env_vars.REWRITE_DEPENDENCIES` | `false` | Rewrite chart dependency URLs to point through the proxy. **Warning:** modifies the served chart tarball, so upstream signature verification (`.prov` / `helm verify`) fails for rewritten charts |
 | `app.env_vars.PROXY_HOST` | `""` | Proxy host used in rewritten dependency URLs, a bare `host[:port]`. Required when `REWRITE_DEPENDENCIES` is `true`; rendering fails without it |
 | `app.env_vars.SHUTDOWN_TIMEOUT` | `25` | Seconds the proxy lets in-flight requests finish after SIGTERM |
+
+### Extra environment variables
+
+| Key | Default | Description |
+|-----|---------|-------------|
 | `extraEnv` | `[]` | Extra container environment variables, rendered verbatim, so they may use `valueFrom`, for example `HARBOR_PASSWORD` from a Secret |
 
 ### Graceful shutdown
