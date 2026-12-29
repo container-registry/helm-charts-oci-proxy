@@ -240,8 +240,8 @@ func (r *envReader) int(key string, def, minimum, maximum int) int {
 	return n
 }
 
-// maxSeconds keeps n*time.Second from overflowing.
-const maxSeconds = math.MaxInt64 / int64(time.Second)
+// maxSeconds keeps n*time.Second from overflowing, and fits int on 32-bit platforms.
+const maxSeconds = min(math.MaxInt64/int64(time.Second), math.MaxInt)
 
 func (r *envReader) seconds(key string, def, minimum int) time.Duration {
 	return time.Duration(r.int(key, def, minimum, int(maxSeconds))) * time.Second

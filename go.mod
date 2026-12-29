@@ -1,6 +1,6 @@
 module github.com/container-registry/helm-charts-oci-proxy
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/cucumber/godog v0.15.1

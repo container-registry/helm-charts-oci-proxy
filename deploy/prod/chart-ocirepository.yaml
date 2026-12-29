@@ -13,6 +13,9 @@ spec:
     # appVersion PR + chart release (docs/RELEASES.md), not through this file.
     # A chart major bump needs a deliberate range change here.
     semver: ">=2.0.1 <3.0.0"
+    # App images share this repository as vX.Y.Z tags, which Flux also reads as
+    # semver; without the filter a newer app version is picked as the chart.
+    semverFilter: '^[0-9]'
   layerSelector:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy

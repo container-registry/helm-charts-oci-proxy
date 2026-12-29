@@ -231,7 +231,7 @@ func (c composedIndex) below(dir, p string) (bool, error) {
 		}
 		k, rest := p[:i], p[i+1:]
 		for _, name := range append([]string{k}, c.named[dir][k]...) {
-			if err := c.w.spend(annotationStepCost + i); err != nil {
+			if err := c.w.spend(annotationStepCost + int64(i)); err != nil {
 				return false, err
 			}
 			for _, s := range byName[name] {
@@ -267,7 +267,7 @@ func (c composedIndex) above(dir, p string) (bool, error) {
 	for _, k := range append([]string{s.name}, pl.aliases[s.name]...) {
 		pp := k + "." + p
 		// Aliases multiply the paths at every level.
-		if err := c.w.spend(annotationStepCost + len(pp)); err != nil {
+		if err := c.w.spend(annotationStepCost + int64(len(pp))); err != nil {
 			return false, err
 		}
 		if c.registries[s.parent][pp] {
@@ -297,7 +297,7 @@ func (c composedIndex) overridden(dir, p string, split bool) (bool, error) {
 		if p != "" {
 			pp += "." + p
 		}
-		if err := c.w.spend(annotationStepCost + len(pp)); err != nil {
+		if err := c.w.spend(annotationStepCost + int64(len(pp))); err != nil {
 			return false, err
 		}
 		if c.registries[s.parent][pp] != c.references[s.parent][pp] {
@@ -334,10 +334,11 @@ type annotationWork struct {
 	ctx context.Context
 	// what names the check in the error that ends it.
 	what string
-	n    int
+	// int64: the products charged for untrusted charts overflow a 32-bit int.
+	n int64
 }
 
-func (w *annotationWork) spend(n int) error {
+func (w *annotationWork) spend(n int64) error {
 	before := w.n
 	w.n += n
 	if w.n > annotationWorkBudget {
@@ -384,6 +385,14 @@ func (r *rewriteResult) valuesIndex() valuesIndex {
 	return ix
 }
 
+func totalLen(ss []string) int64 {
+	var n int64
+	for _, s := range ss {
+		n += int64(len(s))
+	}
+	return n
+}
+
 // valuesOf returns the values findings that decide what chart directory dir
 // renders: its own, and those of its parents under the keys Helm passes to
 // it, which override its values, and under global.
@@ -399,8 +408,10 @@ func (r *rewriteResult) valuesOf(ix *valuesIndex, dir string, w *annotationWork)
 			name = l.name
 		}
 		keys := r.layouts[parent].keys(name)
-		// Aliases multiply the prefixes at every level.
-		if err := w.spend(annotationStepCost * (len(keys)*len(prefixes[d]) + 1)); err != nil {
+		// Aliases multiply the prefixes at every level. Charged before they
+		// are built, with their length, since all of them are held at once.
+		nk, np := int64(len(keys)), int64(len(prefixes[d]))
+		if err := w.spend(annotationStepCost*(nk*np+1) + np*totalLen(keys) + nk*totalLen(prefixes[d])); err != nil {
 			return nil, err
 		}
 		for _, k := range keys {
@@ -417,7 +428,7 @@ func (r *rewriteResult) valuesOf(ix *valuesIndex, dir string, w *annotationWork)
 	for _, i := range idx {
 		ix.picked[i] = ix.pass
 	}
-	if err := w.spend(annotationStepCost * len(idx)); err != nil {
+	if err := w.spend(annotationStepCost * int64(len(idx))); err != nil {
 		return nil, err
 	}
 	for d, ps := range prefixes {

@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.2.0](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.1.1...v2.2.0) (2026-12-28)
+
+
+### Features
+
+* publish armv7 builds and switch to a distroless base image ([#147](https://github.com/container-registry/helm-charts-oci-proxy/issues/147)) ([cb64a94](https://github.com/container-registry/helm-charts-oci-proxy/commit/cb64a94d0f7f8402513be383f0da24527a882293))
+
+## [2.1.1](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.1.0...v2.1.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* build with Go 1.27.5 ([#152](https://github.com/container-registry/helm-charts-oci-proxy/issues/152)) ([2adb999](https://github.com/container-registry/helm-charts-oci-proxy/commit/2adb9996d4080b571a33f9e76d19488e12f853a9))
+* count image annotation work in int64 and by size ([#154](https://github.com/container-registry/helm-charts-oci-proxy/issues/154)) ([317b15d](https://github.com/container-registry/helm-charts-oci-proxy/commit/317b15d71bd7e3bd6e0c21065bb1a946d66bdb53))
+
 ## [2.1.0](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.0.1...v2.1.0) (2026-12-28)
 
 

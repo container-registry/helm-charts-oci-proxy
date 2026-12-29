@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.1.2](https://github.com/container-registry/helm-charts-oci-proxy/compare/chart-v2.1.1...chart-v2.1.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **chart:** update appVersion to v2.2.0 ([#158](https://github.com/container-registry/helm-charts-oci-proxy/issues/158)) ([e521592](https://github.com/container-registry/helm-charts-oci-proxy/commit/e521592530b000409e64ae22f7a9f7fceaf793c4))
+
+## [2.1.1](https://github.com/container-registry/helm-charts-oci-proxy/compare/chart-v2.1.0...chart-v2.1.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **chart:** update appVersion to v2.1.1 ([#156](https://github.com/container-registry/helm-charts-oci-proxy/issues/156)) ([0481172](https://github.com/container-registry/helm-charts-oci-proxy/commit/04811720c9ccc4e85ed8169d61c4cc5f594acc1d))
+* **chart:** use the native preStop sleep action ([#146](https://github.com/container-registry/helm-charts-oci-proxy/issues/146)) ([6d87818](https://github.com/container-registry/helm-charts-oci-proxy/commit/6d8781811548a409c0f4ed6a65093b08af8ddc60))
+
 ## [2.1.0](https://github.com/container-registry/helm-charts-oci-proxy/compare/chart-v2.0.6...chart-v2.1.0) (2026-12-28)
 
 
