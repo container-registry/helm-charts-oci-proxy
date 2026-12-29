@@ -28,8 +28,8 @@ Rewriting applies to everything a proxy serves, so run your own instance next to
 
 ## Set it up
 
-You need Harbor administrator access, a Kubernetes cluster with an ingress controller that reaches Harbor, and Helm
-3.10 or later.
+You need Harbor administrator access, a Kubernetes cluster (1.30 or later) with an ingress controller that reaches
+Harbor, and Helm 3.10 or later.
 
 ### 1. Create the proxy cache projects in Harbor
 
@@ -52,8 +52,8 @@ pod does not count as a pull. Extend the rule if nodes must be able to start pod
 ### 2. Create a robot account
 
 Under *Administration > Robot Accounts*, create a robot with the system permissions *List* on *Project* and *List* on
-*Registry*, and set its expiration to *Never*. Harbor presets 30 days; after that the proxy cannot read the projects and
-serves charts with their upstream images.
+*Registry*, and set its expiration to *Never*. Harbor presets 30 days. After that the proxy keeps the last
+mapping it read, and from its next restart serves charts with their upstream images.
 
 ### 3. Run the proxy
 

@@ -560,7 +560,7 @@ All five entries (`kubectl`, `os-shell`, `redis-exporter`, `valkey`, `valkey-sen
           image: harbor.example.com/dockerhub-proxy/bitnami/valkey:8.0.2-debian-12-r0
 ```
 
-The install dry run, which needs a reachable cluster, completes and the grep count is `0`: no error and no warning, with
+The install dry run, which needs a reachable cluster with Helm 3, completes and the grep count is `0`: no error and no warning, with
 `global.security.allowInsecureImages` unset.
 
 ### Verify
@@ -889,7 +889,13 @@ curl -fs "https://harbor.example.com/api/v2.0/projects/quay-proxy/repositories/j
 that has none yet.
 
 **Prerequisites:** Harbor discovery as in chapter 3, but the robot additionally needs the
-system permissions `project:create` and `registry:create`. Administrator credentials are not needed.
+system permissions `project:create` and `registry:create`. Administrator credentials are not needed. Edit the robot of chapter 3
+in Harbor, or create it with these two entries added to its system `access` list:
+
+```json
+{"resource": "project",  "action": "create"},
+{"resource": "registry", "action": "create"}
+```
 
 > [!WARNING]
 > Opt-in. With `AUTO_PROVISION_PROXY_CACHE=true`, pulling a chart can create projects in Harbor. Anyone who can
