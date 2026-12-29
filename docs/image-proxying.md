@@ -15,7 +15,8 @@ chart you install   harbor.example.com/ghcr-proxy/stefanprodan/podinfo:7.1.0
 
 Two parts work together:
 
-- **Harbor** has one proxy cache project per upstream registry. It fetches an image on the first pull and keeps it.
+- **Harbor** has one proxy cache project per upstream registry. It fetches an image on the first pull and
+  deletes it once nobody has pulled it for 7 days, unless you change that rule.
 - **The chart proxy** reads these projects from Harbor and rewrites the charts. A registry without a project stays as
   it is.
 
@@ -27,8 +28,8 @@ Rewriting applies to everything a proxy serves, so run your own instance next to
 
 ## Set it up
 
-You need Harbor administrator access, a Kubernetes cluster that reaches Harbor, and Helm 3.8 or later. Replace
-`harbor.example.com` and `chartproxy.example.com` with your hosts.
+You need Harbor administrator access, a Kubernetes cluster with an ingress controller that reaches Harbor, and Helm
+3.10 or later.
 
 ### 1. Create the proxy cache projects in Harbor
 
@@ -42,21 +43,24 @@ For each upstream registry, create an endpoint under *Administration > Registrie
 | quay.io | Docker Registry | `https://quay.io` | `quay-proxy` |
 | registry.k8s.io | Docker Registry | `https://registry.k8s.io` | `k8s-proxy` |
 
-The example below needs only `ghcr-proxy`. You can choose other project names; the image addresses below then contain
-yours. Make the projects public, or give every
-namespace that installs charts an image pull secret for them.
+The example below needs only `ghcr-proxy`. You can choose other project names. Make the projects public. With private ones, every
+chart needs a pull secret, set in its values (for podinfo `image.pullSecrets`) or on the service account its pods use.
+
+Harbor gives each new proxy cache project a *Tag Retention* rule that deletes images not pulled for 7 days. A running
+pod does not count as a pull. Extend the rule if nodes must be able to start pods without the upstream.
 
 ### 2. Create a robot account
 
 Under *Administration > Robot Accounts*, create a robot with the system permissions *List* on *Project* and *List* on
-*Registry*. The proxy needs nothing else to read the mapping.
+*Registry*, and set its expiration to *Never*. Harbor presets 30 days; after that the proxy cannot read the projects and
+serves charts with their upstream images.
 
 ### 3. Run the proxy
 
 ```bash
 kubectl create namespace chartproxy
 kubectl -n chartproxy create secret generic chartproxy-harbor \
-  --from-literal=username='<robot name>' --from-literal=password='<robot secret>'
+  --from-literal=username='robot$<name>' --from-literal=password='<robot secret>'
 ```
 
 `values.yaml`:
@@ -78,6 +82,7 @@ extraEnv:
       secretKeyRef: {name: chartproxy-harbor, key: password}
 ingress:
   enabled: true
+  className: nginx         # the ingress class of your cluster
   hosts:
     - host: chartproxy.example.com
       paths: [{path: /, pathType: Prefix}]
@@ -97,7 +102,7 @@ The chart address is the proxy host, the chart repository URL without `https://`
 
 ```bash
 helm template podinfo oci://chartproxy.example.com/stefanprodan.github.io/podinfo/podinfo --version 7.1.0 \
-  | grep 'image:'
+  | grep -iE 'image(: |=)' | sort -u
 ```
 
 ```
@@ -105,8 +110,9 @@ helm template podinfo oci://chartproxy.example.com/stefanprodan.github.io/podinf
       image: "harbor.example.com/ghcr-proxy/stefanprodan/podinfo:7.1.0"
 ```
 
-Every line starts with your Harbor host: the chart is ready. If one does not, see
-[below](#when-an-image-still-points-upstream).
+The chart is ready when every line contains your Harbor host. If one does not, see
+[below](#when-an-image-still-points-upstream). Images passed in environment variables or other arguments do not show up
+in this list.
 
 ### 5. Install it
 
@@ -117,40 +123,40 @@ kubectl -n podinfo get pods -o jsonpath='{.items[*].status.containerStatuses[*].
 ```
 
 The image ID contains `harbor.example.com/ghcr-proxy/`, and a few minutes later the project `ghcr-proxy` lists the
-repository `stefanprodan/podinfo`. Other charts work the same way.
+repository `stefanprodan/podinfo`.
 
 ## When an image still points upstream
 
-The proxy reads `values.yaml` and does not render templates. In a check of 185 popular charts it rewrote 330 of 366
-images (90%), and none wrongly. For the rest:
+The proxy reads `values.yaml` and does not render templates. In a check of 185 popular charts it rewrote 330 of the 366
+images (90%) that come from the four registries above, and none wrongly. For the rest:
 
 | Cause | What to do |
 |---|---|
 | Harbor has no proxy cache project for that registry | Create one. The proxy picks it up after about 6 minutes. |
 | The image is written in a template or in a `.tgz` subchart | Override the value at install, if the chart offers one. |
-| You set `global.imageRegistry` at install | Leave it out; it replaces the rewritten registry. |
+| `values.yaml` names the image without a registry and has a separate, empty registry value | Set that value to your project, for nats `--set global.image.registry=harbor.example.com/dockerhub-proxy`. |
+| You set `global.imageRegistry` to another registry | Leave it out; it replaces the rewritten one. |
+| No image of any chart is rewritten | The proxy cannot read Harbor. Check the robot: full name with its prefix (`robot$` by default), secret, expiration, both permissions. |
 
-The proxy logs one line per chart with its counts:
+The proxy logs one line per chart with its counts, and a warning when it cannot read Harbor:
 
 ```bash
-kubectl -n chartproxy logs deploy/chartproxy-helm-charts-oci-proxy | grep 'images of'
+kubectl -n chartproxy logs deploy/chartproxy-helm-charts-oci-proxy \
+  | grep -E 'images of|cannot read the image mapping'
 ```
 
-The chart manifest lists each image and the reason it was left alone
+The chart manifest lists the images found in `values.yaml` and why one was left alone
 ([format](image-proxying-reference.md#4-inspecting-what-was-rewritten)). Trust `helm template` over that list: some
 charts, such as cert-manager 1.22, keep the registry in a separate value. Their image names are listed as unmapped
 although they render correctly.
-
-If a pod reports `ImagePullBackOff`, check that the project is public or the namespace has a pull secret, and that
-Harbor reaches the upstream.
 
 ## Know before you rely on it
 
 - A rewritten chart has another digest than the original, so `helm verify` against the publisher's signature fails.
 - With two proxy cache projects for the same upstream, the proxy uses the older one. Set
   `IMAGE_MIRRORS: ghcr.io=harbor.example.com/ghcr-proxy` under `app.env_vars` to choose.
-- Images are cached on the first pull. To cache them when the chart is pulled, set `PREWARM_IMAGES: true` there too and give the
-  robot *Pull* on *Repository* for all projects ([details](image-proxying-reference.md#8-pre-warming-the-cache)).
+- To cache images as soon as a chart is pulled, set `PREWARM_IMAGES: true` there too and give the robot *Pull* on
+  *Repository* for the proxy cache projects ([details](image-proxying-reference.md#8-pre-warming-the-cache)).
 
 ## Next
 

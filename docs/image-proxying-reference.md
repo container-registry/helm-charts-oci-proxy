@@ -28,20 +28,6 @@ Placeholders used throughout: `chartproxy.example.com` is the proxy, `harbor.exa
 
 ## 1. Concepts and how it works
 
-### The problem
-
-A chart pulled through the proxy is fetched from the proxy, but the images it deploys are not. `values.yaml`
-names them with their upstream registry:
-
-```yaml
-image:
-  repository: quay.io/jetstack/cert-manager-controller
-```
-
-The kubelet then pulls from `quay.io`. A cluster without internet access fails with `ImagePullBackOff`; a
-regulated cluster pulls software that bypassed the registry where it is scanned, signed off and retained. Fixing
-this by hand means overriding every image value of every chart on every upgrade.
-
 ### The mechanism
 
 When `REWRITE_IMAGES=true`, every chart version the proxy prepares goes through four steps:
@@ -123,7 +109,6 @@ These look similar and are deliberately **not** rewritten:
 - Registries or repositories containing `{{` (templates), block scalars, and values with escape sequences in the
   registry part are skipped and reported. A templated `tag` or `digest` does not stop the rewrite of a static
   registry. Values containing `://` are URLs, not image references, and are ignored.
-- Images that appear only inside `templates/`, not in `values.yaml`, are not discovered and not rewritten.
 - A chart in which nothing was rewritten is served byte for byte as upstream: its chart layer has the same digest
   as with rewriting disabled. The manifest digest still differs when the manifest lists unmapped references.
 - A chart in which image rewriting fails is served with its images unchanged, with a warning in the log; with
@@ -136,13 +121,12 @@ These look similar and are deliberately **not** rewritten:
   with Helm's YAML parser; a file that no longer parses fails the image rewrite of the chart the same way.
 - A chart whose `values.yaml` Helm cannot parse is invalid with or without image rewriting. It is answered with
   `502` as with `REWRITE_IMAGES=false`, after a single download, and does not count as an image rewrite failure.
-- A rewritten chart has a different digest than the upstream chart.
 
 ## 2. Quick start with a static mirror
 
 **Goal:** pull cert-manager through the proxy with its `quay.io` images pointed at a mirror, without Harbor.
 
-**Prerequisites:** Docker, Helm 3.8 or later, `jq`, outbound HTTPS to `charts.jetstack.io`. The mirror host does
+**Prerequisites:** Docker, Helm 3.13 or later (`--plain-http`), `jq`, outbound HTTPS to `charts.jetstack.io`. The mirror host does
 not have to exist to follow this chapter; nothing pulls an image.
 
 ### Steps
@@ -154,7 +138,8 @@ not have to exist to follow this chapter; nothing pulls an image.
      8gears.container-registry.com/library/helm-charts-oci-proxy:latest
    helm template cm oci://localhost:9000/charts.jetstack.io/cert-manager --version 1.17.1 --plain-http \
      | grep -E 'image: |solver-image'
-   helm pull oci://localhost:9000/charts.jetstack.io/cert-manager --version 1.17.1 --plain-http
+   mkdir up rw
+   helm pull oci://localhost:9000/charts.jetstack.io/cert-manager --version 1.17.1 --plain-http --untar -d up
    docker rm -f chartproxy
    ```
 
@@ -198,16 +183,14 @@ Step 3 prints:
 
 ### Verify
 
-- No rendered image in step 3 starts with `quay.io/`.
 - `helm pull ... --version 1.17.1 --plain-http` against the rewriting proxy reports a different `Digest:` than
   in step 1.
-- The unpacked `cert-manager/values.yaml` differs from the upstream file only on the five `repository:` lines:
+- The unpacked `cert-manager/values.yaml` differs from the upstream file only on the five `repository:` lines; this
+  prints `5`:
 
   ```bash
-  mkdir up rw
-  tar xzf cert-manager-1.17.1.tgz -C up   # from step 1
   helm pull oci://localhost:9000/charts.jetstack.io/cert-manager --version 1.17.1 --plain-http --untar -d rw
-  diff up/cert-manager/values.yaml rw/cert-manager/values.yaml | grep -c '^>'   # 5
+  diff up/cert-manager/values.yaml rw/cert-manager/values.yaml | grep -c '^>'
   ```
 
 ### Repository prefixes
@@ -252,8 +235,6 @@ half of it. The reference then stays as published and is listed in `unmapped`:
 | the prefix is a whole repository and the target has no path | `prefix-rule` |
 | two images share a key through a YAML anchor and need different values in it | `shared-value` |
 
-Without prefixes and exclusions in `IMAGE_MIRRORS` nothing of this section applies.
-
 ### Misconfiguration is rejected at start
 
 `REWRITE_IMAGES=true` needs at least one mapping source (`IMAGE_MIRRORS` or `HARBOR_URL`). Without one the proxy
@@ -288,6 +269,8 @@ endpoint is `https://quay.io` yields `quay.io -> harbor.example.com/quay-proxy`.
 `IMAGE_MAPPING_TTL` seconds (default `300`). If `IMAGE_MIRRORS` names the same upstream host, the static entry
 wins; its longer prefixes apply on top of the discovered host, and `quay.io=-` turns a discovered host off. When
 Harbor has several proxy cache projects for one upstream, the oldest is used; name another one in `IMAGE_MIRRORS`.
+A proxy cache of Amazon ECR is not matched, because Harbor's endpoint host differs from the host in the image names;
+map it in `IMAGE_MIRRORS`.
 
 ### Steps
 
@@ -330,6 +313,7 @@ Harbor has several proxy cache projects for one upstream, the oldest is used; na
 3. Start the proxy with Harbor discovery:
 
    ```bash
+   docker rm -f chartproxy 2>/dev/null
    docker run --rm -d --name chartproxy -p 9000:9000 \
      -e REWRITE_IMAGES=true \
      -e HARBOR_URL=https://harbor.example.com \
@@ -347,8 +331,8 @@ Harbor has several proxy cache projects for one upstream, the oldest is used; na
 
 ### Expected result
 
-- Step 2 works for the robot: `curl -fsu "<robot name>:<secret>" "$H/api/v2.0/projects?page_size=100"` lists
-  `quay-proxy` with a `registry_id` greater than 0, and `curl -fsu "<robot name>:<secret>" "$H/api/v2.0/registries"`
+- Step 2 works for the robot: `curl -fsu '<robot name>:<secret>' "$H/api/v2.0/projects?page_size=100"` lists
+  `quay-proxy` with a `registry_id` greater than 0, and `curl -fsu '<robot name>:<secret>' "$H/api/v2.0/registries"`
   lists the endpoint with `"url": "https://quay.io"`.
 - Step 4 prints the same five lines as step 3 of chapter 2, with `IMAGE_MIRRORS` unset.
 
@@ -417,7 +401,7 @@ A registry-only key without a mapping is listed with its value, for example
 `implicit-registry-disabled`: the rendered image takes its registry from a registry-only key, which has its own
 entry.
 
-An annotation is omitted when its list is empty. With `REWRITE_IMAGES=false` neither is present. Only the proxy
+An annotation is omitted when its list is empty. Only the proxy
 sets annotations starting with `io.container-registry.chartproxy.`: the chart's own `Chart.yaml` annotations with
 that prefix are not copied to the manifest.
 
@@ -427,8 +411,8 @@ that prefix are not copied to the manifest.
 P=localhost:9000
 M=$(curl -fs -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
   "http://$P/v2/charts.jetstack.io/cert-manager/manifests/1.17.1")
-echo "$M" | jq -r '.annotations["io.container-registry.chartproxy.images.rewritten"] | fromjson'
-echo "$M" | jq -r '.annotations["io.container-registry.chartproxy.images.unmapped"] // "[]" | fromjson'
+printf '%s\n' "$M" | jq -r '.annotations["io.container-registry.chartproxy.images.rewritten"] | fromjson'
+printf '%s\n' "$M" | jq -r '.annotations["io.container-registry.chartproxy.images.unmapped"] // "[]" | fromjson'
 ```
 
 With oras or crane:
@@ -484,6 +468,7 @@ and for pre-warming `prewarm_requests`, `prewarm_failures`, `prewarm_dropped` (c
 counts charts served with their images unchanged because their image rewrite failed, and `harbor_mapping_errors` failed reads of the Harbor mapping:
 
 ```bash
+docker rm -f chartproxy 2>/dev/null
 docker run --rm -d --name chartproxy -p 9000:9000 -p 127.0.0.1:9001:9001 -e DIAG_ADDR=0.0.0.0:9001 \
   -e REWRITE_IMAGES=true -e IMAGE_MIRRORS=quay.io=harbor.example.com/quay-proxy \
   8gears.container-registry.com/library/helm-charts-oci-proxy:latest
@@ -513,11 +498,12 @@ as a `.tgz` over HTTPS; this chapter uses `https://charts.example.com/bitnami` s
 ### Why Bitnami charts need special handling
 
 Recent Bitnami charts call `common.errors.insecureImages` from `NOTES.txt`. It compares each rendered image with
-the chart's own `images` annotation in `Chart.yaml`. Overriding only `image.registry` makes the install fail:
+the chart's own `images` annotation in `Chart.yaml`. With a proxy that does not rewrite images, overriding only
+`image.registry` makes the install fail:
 
 ```bash
 helm template v oci://chartproxy.example.com/charts.example.com/bitnami/valkey --version 2.2.3 \
-  --set image.registry=harbor.example.com/dockerhub-proxy   # against a proxy with REWRITE_IMAGES=false
+  --set image.registry=harbor.example.com/dockerhub-proxy
 ```
 
 ```
@@ -550,7 +536,7 @@ helm pull oci://chartproxy.example.com/charts.example.com/bitnami/valkey --versi
 yq '.annotations.images' valkey/Chart.yaml
 grep -n 'registry:' valkey/values.yaml
 helm template v ./valkey | grep 'image:' | sort -u
-helm install v ./valkey --dry-run=client 2>&1 | grep -c 'Original containers have been substituted'
+helm install v ./valkey --dry-run=client > install.txt 2>&1 && grep -c 'Original containers have been substituted' install.txt
 ```
 
 ### Expected result
@@ -574,7 +560,7 @@ All five entries (`kubectl`, `os-shell`, `redis-exporter`, `valkey`, `valkey-sen
           image: harbor.example.com/dockerhub-proxy/bitnami/valkey:8.0.2-debian-12-r0
 ```
 
-The install dry run completes and the grep count is `0`: no error and no warning, with
+The install dry run, which needs a reachable cluster, completes and the grep count is `0`: no error and no warning, with
 `global.security.allowInsecureImages` unset.
 
 ### Verify
@@ -610,7 +596,6 @@ image:
 
 - The registry is the first path segment of `repository` when it contains a `.` or `:` or is `localhost`.
   `quay.io` qualifies; the proxy replaces that prefix of `repository`.
-- A commented-out key is not a value. It stays a comment, byte for byte.
 - An empty or missing `tag` is reported with the chart's `appVersion` (`v1.17.1`) and marked `"tagAssumed": true`.
   cert-manager's templates render exactly that; other charts add a `v` or use another default, which the proxy cannot
   see ([chapter 4](#annotation-format)). The proxy does not write a tag into `values.yaml`, so a wrong assumption
@@ -691,7 +676,6 @@ Therefore:
   without one, when the subchart has a registry-only key or a parent a `global` one, and when the subchart is a
   `charts/*.tgz` archive, whose values are not read. A chart with such a map is downloaded a second time while it
   is prepared, because its `values.yaml` precedes its subcharts in the archive.
-- A `name` key without a host is never treated as `docker.io`.
 - A `registry` value without a host, such as `registry: prom`, is a Docker Hub namespace. By default the target is
   inserted in front of it; with `REWRITE_IMPLICIT_REGISTRY=false` the reference is listed with reason
   `implicit-registry-disabled`.
@@ -739,15 +723,17 @@ discovered and does not appear in either annotation.
 - With `false`, `unmapped` contains `{"from": "nginx:1.16.0", "reason": "implicit-registry-disabled", "tagAssumed": true}`.
 - With `true` (default), `rewritten` contains
   `{"from": "nginx:1.16.0", "to": "harbor.example.com/dockerhub-proxy/library/nginx:1.16.0", "tagAssumed": true}`.
-- No rendered image contains the target host twice.
 
 ## 8. Pre-warming the cache
 
 **Goal:** have the images of a chart in the cache before the first install, so that an install does not wait
-for upstream pulls and works even if the upstream is unreachable later.
+for upstream pulls. Whether it also works without the upstream depends on
+[Harbor's version and retention](#installs-without-the-upstream).
 
 **Prerequisites:** the setup of chapter 3. The proxy cache projects are public, or `HARBOR_USERNAME` has pull
-access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pull at all, not even from public projects: a robot gets only the permissions it was given. Add `repository:pull` on all projects to the robot when `PREWARM_IMAGES=true`. Without it every pre-warm request fails with `UNAUTHORIZED`.
+access to them; the chapter 3 robot (`project:list`, `registry:list`) cannot pull at all, not even
+from public projects. When `PREWARM_IMAGES=true`, add `repository:pull` on the proxy cache projects to the robot, not on
+all projects, which would let it read every private image. Without it every pre-warm request fails with `UNAUTHORIZED`.
 
 ### Behaviour
 
@@ -828,6 +814,14 @@ exactly this host and port. A redirect, for example to blob storage, is followed
 service is on another host, as with Docker Hub, therefore cannot be used: pre-warming fails with
 `the credentials of <registry> are not sent to <token service>`. The log never shows the password.
 
+### Installs without the upstream
+
+- Harbor gives each new proxy cache project a *Tag Retention* rule that deletes images not pulled for 7 days. Extend it
+  when images have to outlast an upstream outage.
+- goharbor/harbor stores a multi-platform image without its tag when it was only pre-warmed, so a pull by tag fails
+  while the upstream is down, until a client has pulled the tag once. 8gears Container Registry stores the tag. (Read
+  from `src/controller/proxy` of both; the tag was also seen on 8gears Container Registry 2.17.)
+
 ### Platforms Harbor does not have
 
 With `PREWARM_PLATFORMS` Harbor gets the index of an image but not all platform manifests it lists. Harbor waits up to
@@ -838,9 +832,9 @@ of goharbor/harbor at `d6fb13fa7a`, not measured.)
 
 - While Harbor reaches the upstream, nothing changes for clients: they get the original index, and a platform that was
   not pre-warmed is fetched on its first pull, as without pre-warming.
-- Harbor also keeps the original index in Redis for 7 days.
-- When the upstream is unreachable and that copy is gone, a pull by tag can only get the trimmed index, which fails on
-  the other platforms, and a pull by the digest of the original index finds nothing, on every platform.
+- Without the upstream, at best the trimmed index is left: other platforms fail, and the digest of the original index
+  is not found. 8gears Container Registry also keeps the original index in Redis for 7 days and serves it in that case.
+  goharbor/harbor keeps it too, but reads it only after the upstream has answered.
 
 Set it when all nodes have the listed platforms and the storage matters. Leave it empty when Harbor has to replace the
 upstream, or when charts pin images by index digest.
@@ -848,19 +842,21 @@ upstream, or when charts pin images by index digest.
 ### Steps
 
 ```bash
+docker rm -f chartproxy 2>/dev/null
 docker run --rm -d --name chartproxy -p 9000:9000 \
   -e REWRITE_IMAGES=true -e PREWARM_IMAGES=true \
   -e HARBOR_URL=https://harbor.example.com \
   -e HARBOR_USERNAME="$(jq -r .name robot.json)" -e HARBOR_PASSWORD="$(jq -r .secret robot.json)" \
   8gears.container-registry.com/library/helm-charts-oci-proxy:latest
 helm pull oci://localhost:9000/charts.jetstack.io/cert-manager --version 1.17.1 --plain-http
-sleep 300   # Harbor stores an artifact about 200 s after the request, or within a minute with PREWARM_BLOBS=true
+sleep 300
 curl -fs "https://harbor.example.com/api/v2.0/projects/quay-proxy/repositories?page_size=100" | jq -r '.[].name' | sort
 ```
 
 ### Expected result
 
-The `helm pull` returns as fast as without pre-warming. The repository list contains:
+Harbor stores an artifact about 200 s after the request, or within a minute with `PREWARM_BLOBS=true`. The repository
+list contains:
 
 ```
 quay-proxy/jetstack/cert-manager-acmesolver
@@ -870,17 +866,15 @@ quay-proxy/jetstack/cert-manager-startupapicheck
 quay-proxy/jetstack/cert-manager-webhook
 ```
 
-and each repository has an artifact tagged `v1.17.1`:
+and each repository has artifacts, one per platform and then the index:
 
 ```bash
 curl -fs "https://harbor.example.com/api/v2.0/projects/quay-proxy/repositories/jetstack%252Fcert-manager-controller/artifacts?with_tag=true" \
-  | jq -r '.[].tags[]?.name'
+  | jq -r '.[] | [.digest, .manifest_media_type] | @tsv'
 ```
 
 ### Verify
 
-- With `PREWARM_IMAGES=false` (default) and a fresh proxy cache project, the same pull leaves the project
-  without repositories.
 - `prewarm_requests` on `/debug/vars` increases by at least `5` for the pull above; `prewarm_failures` stays
   unchanged.
 - With a static mirror that logs requests, requests carry no `Authorization` header, and pre-warming shows up as `GET /v2/<path>/manifests/<tag>` requests,
@@ -894,8 +888,8 @@ curl -fs "https://harbor.example.com/api/v2.0/projects/quay-proxy/repositories/j
 **Goal:** have the proxy create a Harbor registry endpoint and proxy cache project for an upstream registry
 that has none yet.
 
-**Prerequisites:** Harbor discovery as in chapter 3, but with Harbor administrator credentials in
-`HARBOR_USERNAME` / `HARBOR_PASSWORD`. The least-privilege robot of chapter 3 is not enough.
+**Prerequisites:** Harbor discovery as in chapter 3, but the robot additionally needs the
+system permissions `project:create` and `registry:create`. Administrator credentials are not needed.
 
 > [!WARNING]
 > Opt-in. With `AUTO_PROVISION_PROXY_CACHE=true`, pulling a chart can create projects in Harbor. Anyone who can
@@ -954,9 +948,11 @@ served with that registry unmapped. Because the project is private, clusters nee
 ### Steps
 
 ```bash
+docker rm -f chartproxy 2>/dev/null
 docker run --rm -d --name chartproxy -p 9000:9000 \
   -e REWRITE_IMAGES=true -e AUTO_PROVISION_PROXY_CACHE=true -e AUTO_PROVISION_HOSTS=quay.io \
-  -e HARBOR_URL=https://harbor.example.com -e HARBOR_USERNAME=admin -e HARBOR_PASSWORD='<admin password>' \
+  -e HARBOR_URL=https://harbor.example.com \
+  -e HARBOR_USERNAME="$(jq -r .name robot.json)" -e HARBOR_PASSWORD="$(jq -r .secret robot.json)" \
   8gears.container-registry.com/library/helm-charts-oci-proxy:latest
 helm pull oci://localhost:9000/charts.jetstack.io/cert-manager --version 1.17.1 --plain-http
 curl -fsu "admin:<admin password>" "https://harbor.example.com/api/v2.0/projects?name=proxy-quay-io" \
@@ -1028,6 +1024,7 @@ Starting from a Harbor without a `quay.io` proxy cache project:
 
    ingress:
      enabled: true
+     className: nginx   # the ingress class of your cluster
      hosts:
        - host: chartproxy.example.com
          paths: [{path: /, pathType: Prefix}]
@@ -1049,7 +1046,7 @@ Starting from a Harbor without a `quay.io` proxy cache project:
 
 The rendered `env` contains `REWRITE_IMAGES` with value `"true"`, `HARBOR_URL` with value
 `"https://harbor.example.com"`, and `HARBOR_USERNAME` / `HARBOR_PASSWORD` with `valueFrom.secretKeyRef` and no
-literal value. The pod becomes ready.
+literal value.
 
 ### Verify
 
@@ -1058,9 +1055,7 @@ helm template cm oci://chartproxy.example.com/charts.jetstack.io/cert-manager --
   | grep -E 'image: |solver-image'
 ```
 
-prints the five `harbor.example.com/quay-proxy/...` lines of chapter 2. A start with an invalid setting (for
-example `REWRITE_IMAGES: true` without `HARBOR_URL` and `IMAGE_MIRRORS`) leaves the pod in `CrashLoopBackOff`,
-with the error in `kubectl -n chartproxy logs deploy/chartproxy-helm-charts-oci-proxy`.
+prints the five `harbor.example.com/quay-proxy/...` lines of chapter 2.
 
 Keep one replica. Blobs are served from the pod that prepared the manifest, so a second replica answers 404
 for charts the other one prepared; this holds with and without image rewriting.
@@ -1092,14 +1087,16 @@ trade-off as `REWRITE_DEPENDENCIES`.
 
 The mapping is applied when the proxy prepares a chart version. If the mapping changes (Harbor project added or
 removed, `IMAGE_MIRRORS` changed), the next preparation of the same version produces a different digest. Tools
-that pin chart digests, such as Flux or Argo CD with a digest, see a changed chart. Keep the mapping stable, or
-pin by version.
+that pin chart digests, such as Flux or Argo CD with a digest, see a changed chart.
+
+Pin charts by version, not by digest, also when the mapping never changes: a digest is only served while the prepared
+chart is in the proxy's memory, one to two minutes with the default `MANIFEST_CACHE_TTL`.
 
 ### Nested `charts/*.tgz` are not rewritten
 
 Subcharts stored as directories (`charts/<name>/`, which is what `helm package` writes) are rewritten. A
 subchart stored as an archive inside the chart (`charts/<name>-<version>.tgz`) is passed through unchanged and
-listed in `unmapped` with reason `nested-archive`. Its images are pulled from upstream unless you override them.
+listed in `unmapped` with reason `nested-archive`.
 
 ### Images outside `values.yaml`
 
@@ -1111,27 +1108,22 @@ output with the `rewritten` annotation: a rendered image that is in neither list
 
 ### Private proxy cache projects need image pull secrets
 
-The kubelet pulls rewritten images from the proxy cache project. If that project is private, every namespace
-that installs such a chart needs an `imagePullSecret` with pull access to it. Use public proxy cache projects
-where policy allows.
+If a proxy cache project is private, the pods need an `imagePullSecret` with pull access to it, set in the chart's values
+or on their service account; a Secret in the namespace alone is not used. Use public proxy cache projects where policy
+allows.
 
 ### Harbor `proxy_cache_filter_pattern` is ignored
 
 If a proxy cache project restricts which repositories it serves, the proxy still maps every image of that
-registry to it. A rejected image shows up as a pull error at install time, not at chart pull time.
-
-### One replica
-
-The proxy keeps prepared charts in memory per pod. Run one replica with the `Recreate` strategy, as
-`deploy/prod/helmrelease.yaml` does.
+registry to it.
 
 ### Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| Proxy exits at start | The log lists every invalid variable. `REWRITE_IMAGES=true` needs `IMAGE_MIRRORS` or `HARBOR_URL`; `HARBOR_URL` needs `HARBOR_USERNAME` and `HARBOR_PASSWORD`; `AUTO_PROVISION_PROXY_CACHE=true` needs `HARBOR_URL`, credentials and `AUTO_PROVISION_HOSTS`; `PREWARM_REGISTRY`, `PREWARM_USERNAME` and `PREWARM_PASSWORD` go together. |
+| Proxy exits at start | `kubectl -n chartproxy logs deploy/chartproxy-helm-charts-oci-proxy` lists every invalid variable. `REWRITE_IMAGES=true` needs `IMAGE_MIRRORS` or `HARBOR_URL`; `HARBOR_URL` needs `HARBOR_USERNAME` and `HARBOR_PASSWORD`; `AUTO_PROVISION_PROXY_CACHE=true` needs `HARBOR_URL`, credentials and `AUTO_PROVISION_HOSTS`; `PREWARM_REGISTRY`, `PREWARM_USERNAME` and `PREWARM_PASSWORD` go together. |
 | Chart unchanged although a mapping exists | `unmapped` annotation: reason and `from`. `image_rewrite_failures` and the log for a failed rewrite. |
-| Harbor projects not used | Robot permissions `project:list` and `registry:list`; `harbor_mapping_errors`; wait `IMAGE_MAPPING_TTL` + `MANIFEST_CACHE_TTL`. |
+| Harbor projects not used | Robot name, secret and expiration; robot permissions `project:list` and `registry:list`; `harbor_mapping_errors`; wait `IMAGE_MAPPING_TTL` + `MANIFEST_CACHE_TTL`. |
 | Bitnami install fails with "Original containers have been substituted" | The `images` annotation of the served chart (chapter 5). The chart must come from the proxy with rewriting enabled, not from upstream with `--set image.registry`. |
 | `ImagePullBackOff` on a rewritten image | Proxy cache project exists and is public, or `imagePullSecrets` is set; `proxy_cache_filter_pattern`. |
 | Image with a doubled registry | Implicit docker.io rewriting (`REWRITE_IMPLICIT_REGISTRY=true`, the default) on a chart that prepends a registry from a key discovery does not know, such as one hard-coded in a template (chapter 7). Set `REWRITE_IMPLICIT_REGISTRY=false`. |
@@ -1146,7 +1138,7 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `REWRITE_IMAGES` | `false` | Enable discovery and rewriting. Requires `IMAGE_MIRRORS` or `HARBOR_URL`. The settings below are validated at start but take effect only with `REWRITE_IMAGES=true`, so it switches image rewriting, pre-warming and auto-provisioning off together. |
 | `IMAGE_MIRRORS` | empty | Static mapping, comma-separated `<registry host>[/<repository prefix>]=<target>`, with the target `-` for "do not rewrite", for example `docker.io=harbor.example.com/dockerhub-proxy,quay.io=harbor.example.com/quay-proxy`. Keys are hosts, optionally with a repository prefix, and the longest match wins ([chapter 2](#repository-prefixes)); targets are `host[:port][/path]`. Wins over Harbor for the same host. |
 | `HARBOR_URL` | empty | Enables Harbor discovery: `https://host[:port]` (or `http://`, which sends the credentials unencrypted), no path. The target host is the host of this URL. Pre-warm requests to targets on this host use the Harbor credentials. Requires `HARBOR_USERNAME` and `HARBOR_PASSWORD`. |
-| `HARBOR_USERNAME` / `HARBOR_PASSWORD` | empty | System robot with `project:list` and `registry:list`; a Harbor administrator for auto-provisioning. |
+| `HARBOR_USERNAME` / `HARBOR_PASSWORD` | empty | System robot with `project:list` and `registry:list`; `project:create` and `registry:create` as well for auto-provisioning. |
 | `REWRITE_IMPLICIT_REGISTRY` | `true` | Rewrite references without a registry as `docker.io` (chapter 7). `false` lists them as `unmapped` with reason `implicit-registry-disabled` instead. |
 | `IMAGE_MAPPING_TTL` | `300` | Seconds the Harbor mapping is cached. |
 | `PREWARM_IMAGES` | `false` | Request rewritten image manifests through the target after a chart is served. |
@@ -1157,5 +1149,5 @@ invalid value stops the start. There are no `_FILE` variants; use `extraEnv` wit
 | `PREWARM_REGISTRY` | empty | `host[:port]` of a private registry among the `IMAGE_MIRRORS` targets that is not Harbor ([chapter 8](#a-private-mirror-that-is-not-harbor)). Requires the next two. |
 | `PREWARM_USERNAME` / `PREWARM_PASSWORD` | empty | Login for `PREWARM_REGISTRY`, sent to that host only. |
 | `PREWARM_REFERENCE` | `digest` | What is requested for a reference with both a tag and a digest: `digest`, `tag` or `both`. References with only one of them are requested by it. |
-| `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, administrator credentials and `AUTO_PROVISION_HOSTS`. |
+| `AUTO_PROVISION_PROXY_CACHE` | `false` | Create missing proxy cache projects in Harbor. Requires `HARBOR_URL`, a robot that may create projects and registries, and `AUTO_PROVISION_HOSTS`. |
 | `AUTO_PROVISION_HOSTS` | empty | Upstream hosts auto-provisioning may create proxy caches for: comma-separated `host[:port]` patterns, `*` matching any characters, for example `quay.io,*.gcr.io`. IP addresses, single-label hosts and names outside an ICANN top-level domain additionally need `ALLOW_PRIVATE_NETWORKS=true`; non-ASCII hosts are always refused. |
