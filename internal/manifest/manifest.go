@@ -197,23 +197,23 @@ func (m *Manifests) HandleTags(resp http.ResponseWriter, req *http.Request) erro
 	// https://github.com/opencontainers/distribution-spec/blob/b505e9cc53ec499edbd9c1be32298388921bb705/detail.md#tags-paginated
 	// Offset using last query parameter.
 	if last := req.URL.Query().Get("last"); last != "" {
-		for i, t := range tags {
-			if t > last {
-				tags = tags[i:]
-				break
-			}
-		}
+		tags = tags[sort.Search(len(tags), func(i int) bool { return tags[i] > last }):]
 	}
 
 	// Limit using n query parameter.
 	if ns := req.URL.Query().Get("n"); ns != "" {
-		if n, err := strconv.Atoi(ns); err != nil {
+		n, err := strconv.Atoi(ns)
+		if err == nil && n < 0 {
+			err = fmt.Errorf("%d is negative", n)
+		}
+		if err != nil {
 			return &errors.RegError{
 				Status:  http.StatusBadRequest,
 				Code:    "BAD_REQUEST",
 				Message: fmt.Sprintf("parsing n: %v", err),
 			}
-		} else if n < len(tags) {
+		}
+		if n < len(tags) {
 			tags = tags[:n]
 		}
 	}

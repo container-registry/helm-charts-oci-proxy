@@ -1,11 +1,13 @@
 package manifest
 
 import (
+	"encoding/json"
 	goerrors "errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -58,5 +60,47 @@ func TestHandle_OtherMethodsAreUnknown(t *testing.T) {
 	var re *errors.RegError
 	if !goerrors.As(err, &re) || re.Status != http.StatusInternalServerError {
 		t.Errorf("GET /v2/mychart/manifests/1.0: got %v, want 500", err)
+	}
+}
+
+func TestHandleTags_Pagination(t *testing.T) {
+	m, repo, _, _ := versionsServer(t, "1.0.0", "2.0.0", "3.0.0")
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"", []string{"1.0.0", "2.0.0", "3.0.0"}},
+		{"?n=2", []string{"1.0.0", "2.0.0"}},
+		{"?n=0", []string{}},
+		{"?n=9", []string{"1.0.0", "2.0.0", "3.0.0"}},
+		{"?last=1.0.0", []string{"2.0.0", "3.0.0"}},
+		{"?last=1.5.0&n=1", []string{"2.0.0"}},
+		{"?last=3.0.0", []string{}},
+		{"?last=9.0.0&n=2", []string{}},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v2/"+repo+"/tags/list"+tc.query, nil)
+		if err := m.HandleTags(rec, req); err != nil {
+			t.Errorf("%q: %v", tc.query, err)
+			continue
+		}
+		var got listTags
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%q: %v", tc.query, err)
+		}
+		if got.Tags == nil || !slices.Equal(got.Tags, tc.want) {
+			t.Errorf("%q: tags = %#v, want %v", tc.query, got.Tags, tc.want)
+		}
+	}
+}
+
+func TestHandleTags_InvalidN(t *testing.T) {
+	m, repo, _, _ := versionsServer(t, "1.0.0")
+	for _, n := range []string{"-1", "x"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v2/"+repo+"/tags/list?n="+n, nil)
+		var re *errors.RegError
+		if err := m.HandleTags(httptest.NewRecorder(), req); !goerrors.As(err, &re) || re.Status != http.StatusBadRequest {
+			t.Errorf("n=%s: got %v, want 400", n, err)
+		}
 	}
 }
