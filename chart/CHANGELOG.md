@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.1.3](https://github.com/container-registry/helm-charts-oci-proxy/compare/chart-v2.1.2...chart-v2.1.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **chart:** update appVersion to v2.2.1 ([#167](https://github.com/container-registry/helm-charts-oci-proxy/issues/167)) ([6624036](https://github.com/container-registry/helm-charts-oci-proxy/commit/6624036d4c4f8745fff1afaf4ca71b4c55c8ea0f))
+
+
+### Documentation
+
+* **chart:** add the Kubernetes minimum and extraEnv to the README ([#165](https://github.com/container-registry/helm-charts-oci-proxy/issues/165)) ([db0b760](https://github.com/container-registry/helm-charts-oci-proxy/commit/db0b76024695af1e8829d8e0d8b23d5fb7cb0e61))
+
 ## [2.1.2](https://github.com/container-registry/helm-charts-oci-proxy/compare/chart-v2.1.1...chart-v2.1.2) (2026-12-28)
 
 
