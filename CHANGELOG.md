@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.2.1](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.2.0...v2.2.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* reject a negative n and end tag paging after the last tag ([#162](https://github.com/container-registry/helm-charts-oci-proxy/issues/162)) ([fc24a9f](https://github.com/container-registry/helm-charts-oci-proxy/commit/fc24a9fb942458f4b5556a15e2f4714c57c744a0))
+
+
+### Documentation
+
+* lead the README with air-gapped clusters and move details to docs ([#164](https://github.com/container-registry/helm-charts-oci-proxy/issues/164)) ([ee2587c](https://github.com/container-registry/helm-charts-oci-proxy/commit/ee2587cbea27a22ca9e4bb031599a95db7ce5398))
+* short image proxying guide, details moved to a reference ([#151](https://github.com/container-registry/helm-charts-oci-proxy/issues/151)) ([adbafed](https://github.com/container-registry/helm-charts-oci-proxy/commit/adbafed8c50560776a5c0a0129bb2709660499d4))
+
 ## [2.2.0](https://github.com/container-registry/helm-charts-oci-proxy/compare/v2.1.1...v2.2.0) (2026-12-28)
 
 
