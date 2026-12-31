@@ -1,6 +1,6 @@
 # --platform=$BUILDPLATFORM: run the compiler natively and cross-compile via
 # GOOS/GOARCH; building the arm images under QEMU takes ~10x longer.
-FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/go:latest@sha256:edc5a63c9c18dea878c3ee341de3b4320d5fd1be5b683a8dffe7e68e22be584a AS build
+FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/go:latest@sha256:79e9738562ed42f59da25f5353e589704aa09c28388a3d24a3e671436d45ce8e AS build
 ARG VERSION=dev
 ARG TARGETOS TARGETARCH TARGETVARIANT
 ENV CGO_ENABLED=0
